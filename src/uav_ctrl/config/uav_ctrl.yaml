@@ -1,0 +1,56 @@
+# ==============================================================================
+# uav_ctrl 飞控安全执行底座参数配置
+# ==============================================================================
+
+# 模式选择：false = 仿真模式（自动切 OFFBOARD 并解锁），true = 实机模式（等待遥控器解锁并切入 OFFBOARD）
+if_physical: false
+
+# 底层控制循环频率 (Hz)，PX4 OFFBOARD 要求 >= 2 Hz，推荐 20~50 Hz
+control_rate: 20.0
+
+# 位置控制平滑限速 (m/s)：水平与垂直分离限速，保持三维直线轨迹
+cruise_speed_xy: 0.6
+cruise_speed_z: 0.35
+
+# 偏航角平滑最大角速度 (deg/s)：避免大角度甩头导致激光雷达 SLAM 丢定位
+max_yaw_rate_deg: 30.0
+
+# 速度指令接口 (/uav_ctrl/cmd_vel) 安全限幅与超时保护
+max_vel_cmd_xy: 0.8        # 水平最大速度指令限幅 (m/s)
+max_vel_cmd_z: 0.4         # 垂直最大速度指令限幅 (m/s)
+vel_cmd_timeout: 0.5       # 超过该时间未收到新的 cmd_vel 自动刹停并切回悬停 (s)
+
+# 虚拟目标点 (Carrot) 领先真机最大距离 (m)，在 [0.5*max, max] 内速度前馈平滑衰减至 0
+max_carrot_dist: 0.6
+
+# 到点判定阈值与滞回控制（进入 < threshold 开始计时，漂出 > threshold * 1.5 才重置）
+threshold_distance: 0.2
+yaw_threshold_deg: 8.0
+hold_time: 1.0
+
+# 默认坐标语义（当上层 /uav_ctrl/cmd_pose 未指定 frame_id 或设为 "takeoff" 时生效；
+# 若上层将 frame_id 显式设为 "map" 则按绝对 ENU 执行）
+relative_xy: true          # true = 水平相对起飞/切入点平移
+relative_z: false          # false = 高度为相对地面的绝对高度（防空中切 OFFBOARD 撞天花板）
+relative_yaw: false        # false = 目标偏航角为绝对 ENU；true = 相对起飞航向角
+lock_takeoff_yaw: true     # 当上层四元数全 0（未指定 yaw）时保持起飞航向
+
+# 双重定位看门狗
+pose_timeout: 0.5          # /mavros/local_position/pose 超时阈值 (s)
+ext_odom_topic: "/Odometry" # 外部 SLAM 看门狗话题（仅 if_physical=true 且非空时启用；不用可设 ""）
+ext_odom_timeout: 0.5
+
+# 电子围栏（拒收越界目标点；飞行中越界立刻原地急停刹车并切降落）
+geofence:
+  enable: true
+  x_min: -10.0
+  x_max:  10.0
+  y_min: -10.0
+  y_max:  10.0
+  z_min:  -0.5
+  z_max:   5.0
+
+# 可选：在起飞前通过 MAVROS 修改飞控最大速度限制
+if_modify_vel_param: false
+max_vel_xy: 0.8
+max_vel_z: 0.5

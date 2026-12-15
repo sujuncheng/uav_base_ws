@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<launch>
+  <arg name="config_file" default="$(find uav_ctrl)/config/uav_ctrl.yaml"/>
+  <arg name="if_physical" default="false"/>
+  <arg name="ext_odom_topic" default="/Odometry"/>
+
+  <node pkg="uav_ctrl" type="uav_ctrl_node" name="uav_ctrl_node" output="screen">
+    <rosparam command="load" file="$(arg config_file)"/>
+    <param name="if_physical" value="$(arg if_physical)"/>
+    <param name="ext_odom_topic" value="$(arg ext_odom_topic)"/>
+  </node>
+</launch>

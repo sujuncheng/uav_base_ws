@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<launch>
+  <arg name="config_file" default="$(find uav_demo)/config/waypoints.yaml"/>
+
+  <node pkg="uav_demo" type="waypoint_demo.py" name="waypoint_demo" output="screen">
+    <rosparam command="load" file="$(arg config_file)"/>
+  </node>
+</launch>

@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>uav_servo</name>
+  <version>1.0.0</version>
+  <description>Arduino rosserial servo controller driver, firmware, and test tools.</description>
+
+  <maintainer email="uav-team@local.dev">uav_team</maintainer>
+  <license>BSD</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+  <depend>rospy</depend>
+  <depend>geometry_msgs</depend>
+  <depend>std_msgs</depend>
+  <exec_depend>rosserial_python</exec_depend>
+
+  <export/>
+</package>

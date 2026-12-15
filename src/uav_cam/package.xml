@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>uav_cam</name>
+  <version>1.0.0</version>
+  <description>Parameterized USB/OpenCV camera ROS image publisher.</description>
+
+  <maintainer email="uav-team@local.dev">uav_team</maintainer>
+  <license>BSD</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+  <depend>rospy</depend>
+  <depend>sensor_msgs</depend>
+  <depend>cv_bridge</depend>
+
+  <export/>
+</package>

@@ -1,0 +1,19 @@
+# Catkin build outputs
+build/
+devel/
+install/
+src/CMakeLists.txt
+
+# Runtime logs & bags
+logs/
+*.bag
+
+# Editor / OS / Python cache
+.vscode/
+.idea/
+.workbuddy/
+*.swp
+*~
+.DS_Store
+__pycache__/
+*.pyc
