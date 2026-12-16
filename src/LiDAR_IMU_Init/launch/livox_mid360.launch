@@ -3,7 +3,8 @@
 
 	<arg name="rviz" default="false" />
 
-	<rosparam command="load" file="$(find lidar_imu_init)/config/mid360_O.yaml" />
+	<arg name="config_file" default="$(find lidar_imu_init)/config/mid360_O.yaml"/>
+	<rosparam command="load" file="$(arg config_file)" />
 
 	<node pkg="lidar_imu_init" type="fastlio_mapping_c" name="laserMapping" output="screen" required="true" />
 

@@ -16,7 +16,7 @@ catkin_make install -j4
 (
     # shellcheck disable=SC1091
     source install/setup.bash
-    for name in livox_ros_driver2 fast_lio lidar_imu_init px4_realsense_bridge \
+    for name in uav_lio_common livox_ros_driver2 fast_lio lidar_imu_init px4_realsense_bridge \
                 uav_bringup uav_client uav_sim uav_cam uav_servo uav_demo uav_ctrl; do
         test "$(rospack find "$name")" = "$PWD/install/share/$name"
     done
@@ -29,6 +29,7 @@ catkin_make install -j4
     roslaunch --nodes uav_bringup localization.launch
     roslaunch --nodes lidar_imu_init livox_mid360.launch
     roslaunch --nodes livox_ros_driver2 msg_MID360s.launch
+    test -s install/include/uav_lio_common/lio_output.hpp
     test -s install/share/uav_sim/launch/sim.launch
     test -s install/share/uav_sim/worlds/empty.world
     roslaunch --nodes uav_cam camera.launch
@@ -37,6 +38,7 @@ catkin_make install -j4
     roslaunch --nodes uav_demo waypoint_cpp.launch
     roslaunch --nodes uav_demo waypoint_py.launch
     python3 tests/test_peripherals.py
+    python3 tests/test_profiles.py
 )
 python3 tests/test_supervisor.py
 bash tests/run_ros_tests.sh

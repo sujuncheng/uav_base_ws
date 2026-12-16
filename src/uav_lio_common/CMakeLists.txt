@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.0.2)
+project(uav_lio_common)
+find_package(catkin REQUIRED)
+find_package(Boost REQUIRED COMPONENTS filesystem system)
+catkin_package(INCLUDE_DIRS include DEPENDS Boost)
+install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CATKIN_PACKAGE_INCLUDE_DESTINATION})

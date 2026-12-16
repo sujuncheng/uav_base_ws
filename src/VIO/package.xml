@@ -5,7 +5,7 @@
   <description>MAVROS launcher and FAST-LIO to PX4 odometry bridge.</description>
 
   <maintainer email="pixhawk@todo.todo">pixhawk</maintainer>
-  <license>BSD</license>
+  <license>Apache-2.0</license>
 
   <buildtool_depend>catkin</buildtool_depend>
 

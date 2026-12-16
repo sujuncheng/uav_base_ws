@@ -2,7 +2,7 @@
 # 一键启动 PX4 + Livox Mid360/Mid360s + FAST-LIO 建图与定位（支持无图形化 SSH 终端）
 # 用法:
 #   bash start_px4_LIO.sh                              # 默认使用 Mid360s、无界面启动（推荐用于 SSH）
-#   bash start_px4_LIO.sh --mid360                     # 切换使用 Mid360 驱动配置
+#   bash start_px4_LIO.sh --vehicle config/vehicles/uav_01  # 使用本机已标定档案
 #   bash start_px4_LIO.sh --fcu /dev/ttyTHS1:921600    # 指定飞控串口与波特率
 #   bash start_px4_LIO.sh --rviz                       # 开启 RViz 可视化（需图形桌面环境）
 #   bash start_px4_LIO.sh --ignore-imu-rate            # 允许频率请求失败和实测频率偏低（仅调试用）

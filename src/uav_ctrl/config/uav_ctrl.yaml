@@ -49,6 +49,7 @@ pose_timeout: 0.5          # /mavros/local_position/pose 超时阈值 (s)
 ext_odom_topic: "/Odometry" # 外部 SLAM 看门狗，仅实机且 use_ext_odom 时启用
 bridge_odom_topic: "/mavros/odometry/out"
 ext_odom_timeout: 0.5
+max_position_variance: 0.1  # m²，默认与桥接质量告警一致
 
 # 电子围栏（拒收越界目标点；飞行中越界立刻原地急停刹车并切降落）
 geofence:

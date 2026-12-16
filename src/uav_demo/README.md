@@ -11,7 +11,9 @@ roslaunch uav_demo waypoint_cpp.launch
 roslaunch uav_demo waypoint_py.launch
 ```
 
-两份 launch 均先清空任务私有参数再加载配置。根目录脚本在文件校验通过后一次替换 `/waypoint_demo`，不影响其他节点。不要手动向旧命名空间增量加载航点。
+根目录脚本与两份 launch 共用 [任务配置入口](scripts/run_mission.py)。文件只接受 `waypoints`、`frame_id`、`startup_timeout`、`waypoint_timeout` 和 `landing_timeout`。字段拼写错误、重复键、缺少有效航点、无效超时均在发布前拒绝。launch 会先清空节点私有参数。直接用 rosrun 执行底层程序会绕过文件加载，不能靠增量写参数来切换任务。
+
+推荐通过 `bash start_demo.sh --sim --cpp` 或 `bash start_demo.sh --physical --py` 连接已启动的示例平台，最后一个参数可传配置文件路径。直接用 roslaunch 时需自行核实 ROS 图和控制器模式，roslaunch 的退出码也不能代替任务结果。
 
 1. 等待控制器、状态和回执连接。默认启动超时 90 秒。
 2. 用非零时间戳发送目标并以 10 Hz 续约。同一 ID 仅在 HOVER 且未收到受理确认的初始阶段最多重发两次，不重置单点 45 秒期限。

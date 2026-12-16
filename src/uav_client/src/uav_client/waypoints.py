@@ -1,4 +1,5 @@
 import time
+import threading
 import math
 import rospy
 from geometry_msgs.msg import PoseStamped
@@ -49,6 +50,27 @@ def run_waypoints_and_land(waypoints, **options):
         return session.run()
     finally:
         session.close()
+
+
+def _bounded(operation, deadline):
+    """Limit client waiting, not the lifetime of a request already on the wire."""
+    done = threading.Event()
+    result = []
+
+    def invoke():
+        try:
+            if not rospy.is_shutdown() and time.monotonic() < deadline:
+                result.append(operation())
+        except (rospy.ROSException, rospy.ServiceException, OSError) as exc:
+            rospy.logwarn("[mission] Landing RPC failed: %s", exc)
+        finally:
+            done.set()
+
+    threading.Thread(target=invoke, daemon=True).start()
+    while not rospy.is_shutdown() and time.monotonic() < deadline:
+        if done.wait(0.01):
+            return bool(result and result[0] and time.monotonic() < deadline)
+    return False
 
 
 class _Session:
@@ -172,12 +194,21 @@ class _Session:
                 break
         if rospy.is_shutdown():
             return False
-        rospy.wait_for_service("/uav_ctrl/land", timeout=2)
-        if (not self.fresh() or not self.ready or self.ctrl_state != "POSE_CTRL"
-                or self.cancelled_stamp == self._prev_stamp or not self.land_srv().success):
-            rospy.logerr("[mission] Landing not accepted")
-            return False
         deadline = time.monotonic() + self.landing_timeout
+        discovery = min(2.0, self.landing_timeout)
+
+        def available():
+            rospy.wait_for_service("/uav_ctrl/land", timeout=discovery)
+            return True
+
+        if not _bounded(available, min(deadline, time.monotonic() + discovery)):
+            return False
+        if (not self.fresh() or not self.ready or self.ctrl_state != "POSE_CTRL"
+                or self.cancelled_stamp == self._prev_stamp):
+            return False
+        if not _bounded(lambda: self.land_srv().success, min(deadline, time.monotonic() + 2.0)):
+            rospy.logerr("[mission] Landing request rejected or unconfirmed. Check controller status.")
+            return False
         while not rospy.is_shutdown() and time.monotonic() < deadline:
             if not self.fresh() or self.failed():
                 break

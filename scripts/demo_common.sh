@@ -10,21 +10,20 @@ run_waypoints() (
         echo "[ERROR] 已有航点任务，拒绝替换其参数"
         exit 1
     fi
-    local program=waypoint_demo_cpp
-    if [[ "$1" == "waypoint_py.launch" ]]; then program=waypoint_demo.py; fi
+    local language=--cpp
+    if [[ "$1" == "waypoint_py.launch" ]]; then language=--py; fi
     local config="${2:-$SCRIPT_DIR/src/uav_demo/config/waypoints.yaml}"
-    python3 "$SCRIPT_DIR/scripts/load_mission.py" "$config" || return 1
-    exec rosrun uav_demo "$program" __name:=waypoint_demo
+    exec rosrun uav_demo run_mission.py "$language" "$config" __name:=waypoint_demo
 )
 
 check_inputs() {
-    timeout "$1" python3 "$SCRIPT_DIR/scripts/check_inputs.py" "$2" "$SCRIPT_DIR/src/uav_ctrl/config/uav_ctrl.yaml"
+    timeout "$1" python3 "$SCRIPT_DIR/scripts/check_inputs.py" "$2" "${CONTROL_CONFIG:-$SCRIPT_DIR/src/uav_ctrl/config/uav_ctrl.yaml}"
 }
 
 # Shared controller startup. Keep the lock across the check and ROS registration.
 start_controller() (
     local nodes CTRL_LOG CTRL_PID
-    local PROFILE="$1" ODOM_OVERRIDE="$2"
+    local profile="$1" odom_override="$2"
     mkdir -p logs || exit 1
     exec 8>logs/controller.lock || exit 1
     flock -n 8 || { echo "[ERROR] 另一控制器已启动或启动中"; exit 1; }
@@ -33,13 +32,14 @@ start_controller() (
         echo "[ERROR] 已有控制器或任务，拒绝重复启动。请确认现有任务及飞控状态。"
         exit 1
     fi
-    if [[ "$ODOM_OVERRIDE" == false ]]; then
+    if [[ "$odom_override" == false ]]; then
         echo "[WARN] 本次明确关闭外部里程计预检和看门狗"
     fi
-    check_inputs 12 "$PROFILE" || exit 1
+    check_inputs 12 "$profile" || exit 1
     CTRL_LOG="$SCRIPT_DIR/logs/physical_ctrl_$(date +%Y%m%d_%H%M%S)_${BASHPID}.log"
     # 独立会话，不让前台任务的信号或父 shell 退出中断飞行处置。
-    setsid roslaunch --wait uav_ctrl ctrl.launch if_physical:=true use_ext_odom:="$ODOM_OVERRIDE" \
+    local config="${CONTROL_CONFIG:-$SCRIPT_DIR/src/uav_ctrl/config/uav_ctrl.yaml}"
+    setsid roslaunch --wait uav_ctrl ctrl.launch config_file:="$config" if_physical:=true use_ext_odom:="$odom_override" \
         goal_heartbeat_timeout:=1.0 9>&- </dev/null >"$CTRL_LOG" 2>&1 &
     CTRL_PID=$!
     echo "[INFO] 独立控制器 roslaunch PID=$CTRL_PID，日志 $CTRL_LOG"

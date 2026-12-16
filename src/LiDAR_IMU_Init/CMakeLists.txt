@@ -53,6 +53,7 @@ else()
 endif()
 
 find_package(catkin REQUIRED COMPONENTS
+  uav_lio_common
   geometry_msgs
   nav_msgs
   sensor_msgs
@@ -120,3 +121,5 @@ endif()
 
 install(TARGETS fastlio_mapping_c RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 install(DIRECTORY launch config rviz_cfg DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})
+
+install(FILES LICENSE DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})

@@ -1,3 +1,6 @@
+# Local per-airframe calibration and generated data
+/config/vehicles/*/
+
 # Catkin build outputs
 build/
 devel/

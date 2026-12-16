@@ -4,6 +4,8 @@
 
 统一平台通过 `uav_bringup/communication.launch` 和 `uav_bringup/localization.launch` 分开管理 MAVROS 与桥接。下方单包示例适合独立调试，勿与平台重复启动。
 
+不加载示例控制器时也能通过 `/localization/quality` 查看桥接质量和新鲜度。状态定义见[定位接口](../../docs/localization.md)。包名 `px4_realsense_bridge` 和原有节点名继续兼容旧调用，无需 RealSense 设备。
+
 ## 功能说明
 
 1. **启动 MAVROS 连接 PX4 飞控**：加载精简的 `px4_config.yaml` 与 `px4_pluginlists.yaml`，默认连接 `/dev/ttyACM0:921600`；

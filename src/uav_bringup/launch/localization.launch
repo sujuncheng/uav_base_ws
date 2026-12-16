@@ -1,7 +1,9 @@
 <launch>
   <arg name="rviz" default="false"/>
+  <arg name="config_file" default="$(find fast_lio)/config/mid360.yaml"/>
   <include file="$(find px4_realsense_bridge)/launch/bridge_lidar.launch"/>
   <include file="$(find fast_lio)/launch/mapping_mid360.launch">
+    <arg name="config_file" value="$(arg config_file)"/>
     <arg name="rviz" value="$(arg rviz)"/>
   </include>
 </launch>

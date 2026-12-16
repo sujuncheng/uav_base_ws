@@ -56,4 +56,4 @@ roslaunch lidar_imu_init livox_mid360.launch rviz:=true  # 开启 RViz
 
 终端提示精标定结果保存成功后，本次结果才会替换旧文件。中止、激励不足超时和数据不连续均会保留上次的正式结果。请核对文件修改时间，忽略未完成的 `.tmp` 文件。
 
-标定完成后，将 `result/Initialization_result.txt` 中 `Refinement result` 下的外参矩阵与时间偏移填入 `src/FAST_LIO/config/mid360.yaml` 即可。
+标定完成后，将 `result/Initialization_result.txt` 中 `Refinement result` 下的外参矩阵与时间偏移填入对应[机体配置](../../config/vehicles/README.md)的 `mapping.yaml`。未使用机体档案的 Mid360s 对应 `src/FAST_LIO/config/mid360.yaml`。

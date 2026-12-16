@@ -2,7 +2,7 @@
 <launch>
   <arg name="config_file" default="$(find uav_demo)/config/waypoints.yaml"/>
 
-  <node pkg="uav_demo" type="waypoint_demo_cpp" name="waypoint_demo" clear_params="true" output="screen">
-    <rosparam command="load" file="$(arg config_file)"/>
+  <node pkg="uav_demo" type="run_mission.py" args="--cpp" name="waypoint_demo" clear_params="true" output="screen">
+    <param name="config_file" value="$(arg config_file)" type="str"/>
   </node>
 </launch>

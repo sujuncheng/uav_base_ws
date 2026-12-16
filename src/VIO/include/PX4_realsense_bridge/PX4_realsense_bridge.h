@@ -30,12 +30,13 @@ class PX4_Realsense_Bridge {
   ros::Subscriber odom_sub_;
   // Publishers
   ros::Publisher mavros_odom_pub_;
-  ros::Publisher mavros_system_status_pub_;
+  ros::Publisher mavros_system_status_pub_, quality_pub_;
 
   MAV_STATE system_status_{MAV_STATE::MAV_STATE_UNINIT};
   void odomCallback(const nav_msgs::Odometry& msg);
   void watchdog(const ros::SteadyTimerEvent&);
-  void setStatus(MAV_STATE state);
+  void setStatus(MAV_STATE state, const std::string& quality);
+  std::string quality_;
 
   double max_pose_age_{0.5};
   ros::Time last_msg_stamp_, last_ros_time_;

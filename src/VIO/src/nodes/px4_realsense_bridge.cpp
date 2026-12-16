@@ -1,5 +1,6 @@
-#include "../../include/PX4_realsense_bridge/PX4_realsense_bridge.h"
+#include "PX4_realsense_bridge/PX4_realsense_bridge.h"
 
+#include <std_msgs/String.h>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -35,6 +36,7 @@ PX4_Realsense_Bridge::PX4_Realsense_Bridge(const ros::NodeHandle& nh)
   mavros_system_status_pub_ =
       nh_.advertise<mavros_msgs::CompanionProcessStatus>("/mavros/companion_process/status", 1);
 
+  quality_pub_ = nh_.advertise<std_msgs::String>("/localization/quality", 1, true);
   // Both callbacks run on the same ros::spin queue. A paused ROS clock
   // must not disable detection of a stalled input stream.
   last_valid_ = ros::SteadyTime::now();
@@ -68,7 +70,7 @@ void PX4_Realsense_Bridge::odomCallback(const nav_msgs::Odometry& msg) {
   if (msg.header.frame_id != "camera_init" || msg.child_frame_id != "body" ||
       !pose_valid || !validCovariance(cov)) {
     ROS_WARN_THROTTLE(1.0, "Dropping invalid odometry frame, pose or covariance");
-    setStatus(MAV_STATE::MAV_STATE_FLIGHT_TERMINATION);
+    setStatus(MAV_STATE::MAV_STATE_FLIGHT_TERMINATION, "INVALID");
     return;
   }
 
@@ -77,7 +79,7 @@ void PX4_Realsense_Bridge::odomCallback(const nav_msgs::Odometry& msg) {
       std::abs(now.toSec() - stamp.toSec()) > max_pose_age_) {
     ROS_WARN_THROTTLE(1.0, "Dropping zero, stale, future or non-increasing odometry timestamp");
     if (system_status_ != MAV_STATE::MAV_STATE_FLIGHT_TERMINATION)
-      setStatus(MAV_STATE::MAV_STATE_CRITICAL);
+      setStatus(MAV_STATE::MAV_STATE_CRITICAL, "INVALID_STAMP");
     return;
   }
 
@@ -123,13 +125,18 @@ void PX4_Realsense_Bridge::odomCallback(const nav_msgs::Odometry& msg) {
   mavros_odom_pub_.publish(output);
   last_msg_stamp_ = stamp;
   last_valid_ = ros::SteadyTime::now();
-  setStatus(std::max({cov[0], cov[7], cov[14]}) > 0.1
-                ? MAV_STATE::MAV_STATE_CRITICAL : MAV_STATE::MAV_STATE_ACTIVE);
+  const bool degraded = std::max({cov[0], cov[7], cov[14]}) > 0.1;
+  setStatus(degraded ? MAV_STATE::MAV_STATE_CRITICAL : MAV_STATE::MAV_STATE_ACTIVE,
+            degraded ? "HIGH_VARIANCE" : "OK");
 }
 
-void PX4_Realsense_Bridge::setStatus(MAV_STATE state) {
+void PX4_Realsense_Bridge::setStatus(MAV_STATE state, const std::string& quality) {
   const auto now = ros::SteadyTime::now();
-  if (state == system_status_ && (now - last_status_).toSec() < 1.0) return;
+  if (state == system_status_ && quality == quality_ && (now - last_status_).toSec() < 1.0) return;
+  quality_ = quality;
+  std_msgs::String report;
+  report.data = quality_;
+  quality_pub_.publish(report);
   system_status_ = state;
   last_status_ = now;
   mavros_msgs::CompanionProcessStatus status;
@@ -140,9 +147,17 @@ void PX4_Realsense_Bridge::setStatus(MAV_STATE state) {
 }
 
 void PX4_Realsense_Bridge::watchdog(const ros::SteadyTimerEvent&) {
-  if (system_status_ == MAV_STATE::MAV_STATE_UNINIT) return;
+  if (system_status_ == MAV_STATE::MAV_STATE_UNINIT) {
+    if (quality_.empty()) {
+      std_msgs::String waiting;
+      waiting.data = quality_ = "WAITING";
+      quality_pub_.publish(waiting);
+    }
+    return;
+  }
   const bool timed_out = (ros::SteadyTime::now() - last_valid_).toSec() >= 0.5;
-  setStatus(timed_out ? MAV_STATE::MAV_STATE_FLIGHT_TERMINATION : system_status_);
+  setStatus(timed_out ? MAV_STATE::MAV_STATE_FLIGHT_TERMINATION : system_status_,
+            timed_out ? "STALE" : quality_);
 }
 
 }  // namespace bridge

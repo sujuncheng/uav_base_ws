@@ -12,11 +12,15 @@
 
   <maintainer email="dev@livoxtech.com">claydergc</maintainer>
 
-  <license>BSD</license>
+  <!-- Package LICENSE and the per-file LOAM notice in src/laserMapping.cpp. -->
+  <license>GPL-2.0</license>
+  <license>BSD-3-Clause</license>
 
   <author email="zhangji@cmu.edu">Ji Zhang</author>
   
   <buildtool_depend>catkin</buildtool_depend>
+  <build_depend>uav_lio_common</build_depend>
+  <run_depend>uav_lio_common</run_depend>
   <build_depend>geometry_msgs</build_depend>
   <build_depend>nav_msgs</build_depend>
   <build_depend>roscpp</build_depend>

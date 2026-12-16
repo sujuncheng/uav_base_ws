@@ -18,7 +18,7 @@ PX4 飞控 (/mavros/imu/data_raw)┘         ▲
 
 本文路径相对工作空间根目录。下文标定和点云路径适用于源码编译的 devel 模式。安装版默认写入 `$ROS_HOME/fast_lio/` 和 `$ROS_HOME/lidar_imu_init/`，未设 ROS_HOME 时使用 `~/.ros`。两种部署都可通过 `UAV_DATA_DIR` 指定可写的绝对根目录，按包名分目录存放 Log、PCD 和标定 result。使用自定义目录时以节点输出路径为准。
 
-见 [统一基础工作空间](../README.md)。各子包的详细说明请查看对应目录下的中文 `README.md`。
+机体配置可通过 [独立机体档案](../config/vehicles/README.md) 管理。使用 `--vehicle` 时，网络配置、标定输入、建图外参和数据路径按档案选取。下文源码路径用于未选档案的兼容方式。见 [统一基础工作空间](../README.md)。各子包的详细说明请查看对应目录下的中文 `README.md`。
 
 ---
 
@@ -34,7 +34,16 @@ PX4 飞控 (/mavros/imu/data_raw)┘         ▲
 
 ## 编译工作空间
 
-在工作空间根目录执行以下任意一条命令即可完成编译：
+只使用雷达、标定、建图和通信时，执行以下命令即可。
+
+```bash
+source /opt/ros/noetic/setup.bash
+rosdep install --from-paths src/livox_ros_driver2 src/FAST_LIO src/LiDAR_IMU_Init src/VIO src/uav_lio_common src/uav_bringup --ignore-src -r -y
+bash build.sh localization
+source devel/setup.bash
+```
+
+需要同时编译参考控制器和示例时，可在根目录使用以下完整构建方式。
 
 ```bash
 # 方式一：完整编译，重置精简构建的白名单
@@ -56,7 +65,7 @@ bash tests/run_offline.sh
 LIVOX_WS_PARALLEL=OFF bash tests/run_offline.sh
 ```
 
-测试在 `/tmp` 下复制源码、启用标准库边界检查、编译四个包并启动独立的 ROS Master。测试驱动通过模拟 SDK 收包，不连接雷达或飞控。用合成数据检查驱动退出、数据预检、标定预测与求解、断流和时间回退、配准失败、桥接拒绝异常帧及超时恢复。失败时保留临时工作空间和日志。两条命令分别测试默认并行策略与强制串行匹配。
+测试在 `/tmp` 下复制源码、启用标准库边界检查、编译六个定位相关包并启动独立的 ROS Master。测试驱动通过模拟 SDK 收包，不连接雷达或飞控。用合成数据检查驱动退出、数据预检、标定预测与求解、断流和时间回退、配准失败、桥接拒绝异常帧及超时恢复。失败时保留临时工作空间和日志。两条命令分别测试默认并行策略与强制串行匹配。
 
 ## 建图与定位使用方式
 
@@ -67,7 +76,7 @@ LIVOX_WS_PARALLEL=OFF bash tests/run_offline.sh
 bash start_px4_LIO.sh
 
 # 切换使用 Mid360 雷达启动
-bash start_px4_LIO.sh --mid360
+bash start_px4_LIO.sh --mid360 --vehicle config/vehicles/uav_01
 
 # 指定飞控串口与波特率（默认 /dev/ttyACM0:921600）
 bash start_px4_LIO.sh --fcu /dev/ttyTHS1:921600
@@ -106,7 +115,11 @@ rostopic echo /mavros/local_position/pose # 查看飞控融合后的本地位置
 
 ## 对外接口契约（`start_px4_LIO.sh` 启动后）
 
-本工作空间作为底层**定位与飞控通信底座**，下游业务/控制工作空间（如 `uav_base_ws` 或各赛事工作空间）只需按以下标准 ROS 话题、服务与坐标系进行对接，无需修改本仓库代码：
+本工作空间作为底层**定位与飞控通信底座**，各赛事的业务和控制工作空间只需按以下标准 ROS 话题、服务与坐标系进行对接，无需修改本仓库代码：
+
+`start_px4_LIO.sh` 不启动控制器，不发送目标。自定义控制程序自行管理模式、数据时效和异常退出。只需建图和观测时可直接订阅下表中的话题。独立定位入口不会主动结束自定义控制进程，退出前请先结束该机体的控制会话。
+
+`/localization/quality` 为 `std_msgs/String`。状态包括等待首帧 `WAITING`、正常 `OK`、位置方差超过 0.1 m² 的 `HIGH_VARIANCE`、帧或数据无效 `INVALID`、时戳异常 `INVALID_STAMP`、有效输入中断 `STALE`。桥接在高方差时仍保持转发，方便下游自行决定质量策略。收到首帧后，状态变化时发布并约每秒刷新一次。应同时检查消息时效，进程退出时收不到新的状态。转发成功不能证明飞控已采纳这帧数据。
 
 ### 1. 下游常用订阅话题（状态与定位输出）
 
@@ -221,7 +234,7 @@ Homogeneous Transformation Matrix from LiDAR to IMU:
  0.000000  0.000000  0.000000  1.000000
 ```
 
-我们取后半部分的 `Refinement result`，重点提取以下三项参数填入 `src/FAST_LIO/config/mid360.yaml`：
+将后半部分 `Refinement result` 中的三项参数填入所选机体的 `mapping.yaml`。沿用默认配置时对应 `src/FAST_LIO/config/mid360.yaml`。
 
 1. **`extrinsic_T`**：齐次矩阵最后一列的前三个数字，例如 `[0.036237, 0.006521, 0.128614]`；
 2. **`extrinsic_R`**：齐次矩阵左上角的 3×3 旋转矩阵，例如：
@@ -232,4 +245,4 @@ Homogeneous Transformation Matrix from LiDAR to IMU:
    ```
 3. **`time_offset_lidar_to_imu`**：对应 `Time Lag IMU to LiDAR (second)`，直接保留原符号填入（例如 `-0.007178`）。
 
-保存 `mid360.yaml` 后，建议在文件顶部注释中记录**机型编号、安装方式与标定日期**，并将 `src/LiDAR_IMU_Init/result/Initialization_result.txt` 备份到独立归档目录（该目录默认被 `.gitignore` 忽略），然后重新执行 `bash start_px4_LIO.sh` 即可生效。
+记录机型编号、安装方式与标定日期，单独归档原始结果。使用机体档案时执行 `bash start_px4_LIO.sh --vehicle config/vehicles/uav_01` 重新启动。沿用源码配置的 Mid360s 仍可直接执行 `bash start_px4_LIO.sh`。

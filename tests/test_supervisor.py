@@ -18,6 +18,7 @@ class Supervisor(unittest.TestCase):
             (self.ws / sub).mkdir()
         source = Path(__file__).resolve().parents[1]
         shutil.copy(source / "scripts/start_livox.sh", self.ws / "scripts")
+        shutil.copy(source / "scripts/vehicle.py", self.ws / "scripts")
         (self.ws / "scripts/check_sensors.py").write_text("import sys; sys.exit(0)\n")
         (self.ws / "devel/setup.bash").write_text('export PATH="$PWD/bin"\n')
         for cmd in ("flock", "mkdir", "timeout", "grep", "seq", "date", "setsid", "sleep",
@@ -34,6 +35,7 @@ case "$*" in
     *) exit 2 ;;
 esac
 trap 'echo TERM > "$group.stopped"; exit 0' TERM
+echo "$*" > "$group.args"
 echo "$$" > "$group.pid"
 while :; do sleep 0.05; done
 """)
@@ -70,6 +72,22 @@ while :; do sleep 0.05; done
         self.assertFalse((self.ws / "comm.stopped").exists())
         self.finish()
         self.assertTrue((self.ws / "comm.stopped").exists())
+
+    def test_vehicle(self):
+        self.finish()
+        source = Path(__file__).resolve().parents[1]
+        profile = self.ws / "vehicle 01"
+        subprocess.run(["python3", str(source / "scripts/vehicle.py"), "init",
+                        str(profile), "--model", "mid360s"], check=True)
+        args = self.args + ["--vehicle", str(profile)]
+        self.assertNotEqual(subprocess.call(args, cwd=self.ws, stdout=self.log, timeout=3), 0)
+        shutil.copyfile(source / "src/FAST_LIO/config/mid360.yaml", profile / "mapping.yaml")
+        (self.ws / "lio.pid").unlink()
+        self.proc = subprocess.Popen(args, cwd=self.ws, stdout=self.log, stderr=subprocess.STDOUT)
+        self.wait_for("lio.pid")
+        for group, file in (("comm", "mavros.yaml"), ("lio", "mapping.yaml"), ("driver", "lidar.json")):
+            self.assertIn(str(profile / file), (self.ws / (group + ".args")).read_text())
+        self.assertIn("fcu_url:=fixture", (self.ws / "comm.args").read_text())
 
     def test_mapping_exit(self):
         second = subprocess.run(self.args, cwd=self.ws, stdout=self.log, timeout=3)

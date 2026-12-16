@@ -23,13 +23,16 @@ roslaunch uav_ctrl ctrl.launch if_physical:=true
 
 各输入需使用同一时钟域，时间戳非零、递增且在有效期内。未来容差默认 0.1 秒，同时按单调时钟检查接收超时。无效消息不刷新有效期。实机不可启用 `/use_sim_time`。参见 [时间检查](src/freshness.hpp)。
 
+预检要求有效期内至少两对同采样时戳的源数据与桥接输出。运行时缓存最多 64 个未配对时戳，两个回调可按任意顺序到达。仅匹配且位置方差合格的帧更新外部定位有效期。`max_position_variance` 取值范围为 (0, 0.1] m²，默认 0.1 m²，与桥接告警值一致。高方差时撤销 ready，持续没有合格配对超过 `ext_odom_timeout` 时沿用原定位超时流程。该检查不表示 EKF2 已融合。独立定位入口仅提供 `/localization/quality`，无需启动本节点。
+
 ## 业务接口
 
 下表统一省略前缀 `/uav_ctrl/`。话题按控制器视角描述。
 
 | 名称 | 类型 | 行为 |
 |---|---|---|
-| `localization_status` | 发布 std_msgs/String | `POSE_STALE` 位姿无效或过期，`SOURCE_STALE` 缺原始数据，`BRIDGE_STALE` 缺有效转发，`POSE_ONLY` 未启用里程计检查，`OK` 三路数据有效。按此顺序报告缺失项，启动时也适用 |
+| `localization_status` | 发布 std_msgs/String | `POSE_STALE` 位姿无效或过期，`SOURCE_STALE` 缺原始数据，`BRIDGE_STALE` 缺有效转发，`POSE_ONLY` 未启用里程计检查，`OK` 三路数据有效。另有 `BRIDGE_UNPAIRED` 表示两路各自更新但未匹配到同一帧，`HIGH_VARIANCE` 表示最近配对质量不合格 |
+| `bridge_delay` | 发布 std_msgs/Float64，匹配到同一采样时戳时报告转发回调相对原始回调的到达时间差，单位秒。回调顺序颠倒时为负，不能用它推断飞控融合延迟 |
 | `cmd_pose` | 订阅 geometry_msgs/PoseStamped | 时间戳兼作目标 ID。默认 1 秒有效，必须晚于上一条已接收指令。重复当前 ID 不重置进度 |
 | `goal_heartbeat` | 订阅 std_msgs/Time | 同一发布节点以 10 Hz 发送当前目标的原始 stamp。默认 1 秒无心跳会取消并保持当前位置，设为 0 可关闭该监测 |
 | `cmd_vel` | 订阅 geometry_msgs/TwistStamped | 新鲜的线速度和 angular.z。XY 按向量限幅，默认 0.8 m/s。指令默认 0.5 秒失效，失效后保持当前位置 |

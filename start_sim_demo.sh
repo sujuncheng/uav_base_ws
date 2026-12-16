@@ -10,6 +10,7 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}" || exit 1
 
+CONTROL_CONFIG="$SCRIPT_DIR/src/uav_ctrl/config/uav_ctrl.yaml"
 PLATFORM_ONLY=false
 AUTO_START=true
 DEMO_LAUNCH="waypoint_cpp.launch"

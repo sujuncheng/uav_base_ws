@@ -51,6 +51,8 @@ def trigger(name):
 
 def land_cb(_):
     requested.append(monotonic())
+    if case == "slow_worker":
+        sleep(12)
     if case == "authority":
         sleep(0.6)  # Pilot takes over while the primary RPC is still in flight.
     return CommandTOLResponse(success=False, result=1)
@@ -82,12 +84,16 @@ def emit(_):
         odom.header.stamp = pose.header.stamp
         odom.header.frame_id = "camera_init"
         odom.pose.pose = pose.pose
+        if case == "bridge_variance" and inject:
+            odom.pose.covariance = [4.] + [0.] * 35
         if bad_cov:
             odom.pose.covariance = [float("nan")] + [0.] * 35
         odom_pub.publish(odom)
         if not real_bridge:
             forwarded = Odometry(child_frame_id="base_link")
             forwarded.header.stamp = odom.header.stamp
+            if case == "bridge_unpaired" and inject:
+                forwarded.header.stamp -= rospy.Duration(0.215)
             forwarded.header.frame_id = "odom"
             forwarded.pose = odom.pose
             forwarded_pub.publish(forwarded)
@@ -98,6 +104,8 @@ def emit(_):
 
 def reject_landing(_):
     requested.append(monotonic())
+    if case.startswith("slow_"):
+        sleep(4)
     return TriggerResponse(success=False, message="fixture rejected")
 
 
@@ -117,7 +125,8 @@ rospy.init_node("regression")
 mode = "POSCTL" if case == "authority" else "OFFBOARD"
 state_on, odom_on = True, case != "no_odom"
 armed, pose_on = True, True
-real_bridge = case in ("bridge_reject", "bridge_exit", "platform")
+inject = True
+real_bridge = case in ("bridge_variance", "bridge_reject", "bridge_exit", "platform")
 bad_cov = False
 health, readiness, outputs = [], [], []
 arm_calls = []
@@ -191,7 +200,7 @@ elif case.startswith("watch_") or case == "no_odom":
         assert pose_pub.get_num_connections() > 0
         mode = "POSCTL"
         wait_for(lambda: phase == "RELEASED")
-elif case.startswith(("reject_", "stale_")):
+elif case.startswith(("reject_", "stale_", "slow_cpp", "slow_py")):
     ready_pub = pub("/uav_ctrl/ready", Bool)
     ctrl_pub = pub("/uav_ctrl/state", String)
     accepted_pub = pub("/uav_ctrl/accepted_stamp", Time)
@@ -201,14 +210,29 @@ elif case.startswith(("reject_", "stale_")):
     subscriptions.append(sub("/uav_ctrl/goal_heartbeat", Time, lambda _: None))
     services.append(rospy.Service("/uav_ctrl/land", Trigger, reject_landing))
     feedback = rospy.Timer(rospy.Duration(0.05), send_feedback)
-    if case.startswith("reject_"):
+    if case.startswith("slow_"):
+        rospy.set_param("/mission", {"waypoints": [[0, 0, 1]], "landing_timeout": 0.4})
+        mission = run("rosrun", "uav_demo", binary, "__name:=mission")
+        wait_for(lambda: requested)
+        assert mission.wait(timeout=2) == 1 and len(requested) == 1
+    elif case.startswith("reject_"):
         rospy.set_param("/mission/waypoints", [[0, 0, 1]])
         mission = run("rosrun", "uav_demo", binary, "__name:=mission")
         assert mission.wait(timeout=7) == 1 and len(requested) == 1
+        goals.clear()
+        path = Path(os.environ["ROS_HOME"]) / "valid.yaml"
+        path.write_text("frame_id: takeoff\nwaypoints: [[0.25, 0, 1]]\nstartup_timeout: 3\n")
+        launch = "waypoint_" + case.split("_")[1] + ".launch"
+        launched = run("roslaunch", "uav_demo", launch, "config_file:=" + str(path))
+        launched.wait(timeout=8)
+        assert goals and goals[-1].header.frame_id == "takeoff" and len(requested) == 2
     else:
         launch = "waypoint_" + case.split("_")[1] + ".launch"
         path = Path(os.environ["ROS_HOME"]) / "incomplete.yaml"
-        for config in ("frame_id: map", "waypoints: []", "wayponts: [[0,0,1]]"):
+        for config in ("frame_id: map", "waypoints: []", "wayponts: [[0,0,1]]",
+                       "frameid: takeoff\nwaypoints: [[0,0,1]]",
+                       "waypoints: [[0,0,1]]\nwaypoints: [[1,0,1]]",
+                       "waypoints: [[0,0,1]]\nlanding_timout: 1"):
             path.write_text(config + "\nstartup_timeout: 1.0\n")
             rospy.set_param("/waypoint_demo/waypoints", [[0.7, 0, 1]])
             shell = run("bash", "-c", 'source devel/setup.bash; SCRIPT_DIR=$PWD; '
@@ -220,6 +244,23 @@ elif case.startswith(("reject_", "stale_")):
 elif case == "platform":
     from platform_fixture import run_platform
     run_platform(run, wait_for, lambda: phase, goals, outputs, requested)
+elif case in ("bridge_variance", "bridge_unpaired"):
+    if real_bridge:
+        reports = []
+        subscriptions.append(sub("/localization/quality", String, lambda m: reports.append(m.data)))
+        bridge = run("roslaunch", "--wait", "px4_realsense_bridge", "bridge_lidar.launch")
+    ctrl = run("roslaunch", "uav_ctrl", "ctrl.launch", "if_physical:=true")
+    fault = "HIGH_VARIANCE" if real_bridge else "BRIDGE_UNPAIRED"
+    check = ("python3", "scripts/check_inputs.py", "physical", "src/uav_ctrl/config/uav_ctrl.yaml")
+    wait_for(lambda: health[-1:] == [fault])
+    assert run(*check).wait(timeout=11) == 1 and not any(readiness) and not points
+    if real_bridge:
+        assert reports[-1] == fault
+    inject = False
+    wait_for(lambda: phase == "HOVER" and readiness[-1] and health[-1] == "OK")
+    assert run(*check).wait(timeout=11) == 0
+    inject = True
+    wait_for(lambda: not readiness[-1] and health[-1] == fault and requested)
 elif real_bridge:
     bridge = run("roslaunch", "--wait", "px4_realsense_bridge", "bridge_lidar.launch")
     ctrl = run("roslaunch", "uav_ctrl", "ctrl.launch", "if_physical:=true")
@@ -264,6 +305,15 @@ else:
         state_on = False
         wait_for(lambda: phase == "LINK_LOST")
         assert not trigger("land") and not requested
+    elif case == "slow_worker":
+        wait_for(lambda: phase == "HOVER")
+        assert trigger("land")
+        wait_for(lambda: requested)
+        before = len(points)
+        wait_for(lambda: phase == "LAND_FAILED", 12)
+        assert len(points) > before + 50 and len(requested) == 1
+        sleep(2.5)
+        assert not modes and len(requested) == 1
     elif case == "authority":
         wait_for(lambda: phase == "WAIT_OFFBOARD")
         assert not trigger("land") and not requested
@@ -300,7 +350,7 @@ else:
         raise ValueError(case)
 timer.shutdown()
 timer.join(1)
-if case.startswith(("reject_", "stale_")):
+if case.startswith(("reject_", "stale_", "slow_cpp", "slow_py")):
     feedback.shutdown()
     feedback.join(1)
 print("PASS", case, phase, "land requests", len(requested))

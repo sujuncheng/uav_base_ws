@@ -15,11 +15,17 @@ MODE="$1"
 shift
 RVIZ_ENABLE="false"
 LIVOX_LAUNCH="msg_MID360s.launch"
-FCU_URL="/dev/ttyACM0:921600"
+FCU_URL=""
+MODEL=""
+VEHICLE=""
+MAPPING_CONFIG=""
+CONTROL_CONFIG="$SCRIPT_DIR/src/uav_ctrl/config/uav_ctrl.yaml"
+DRIVER_ARGS=()
+COMM_ARGS=()
 IGNORE_IMU_RATE="false"
 
 usage() {
-    echo "Usage: bash $ENTRY [--mid360|--mid360s] [--fcu <url>] [--rviz] [--ignore-imu-rate]"
+    echo "Usage: bash $ENTRY [--vehicle DIR] [--mid360|--mid360s] [--mapping-config YAML] [--fcu <url>] [--rviz] [--ignore-imu-rate]"
 }
 
 while [ $# -gt 0 ]; do
@@ -27,12 +33,13 @@ while [ $# -gt 0 ]; do
         --rviz)
             RVIZ_ENABLE="true"
             ;;
-        --mid360)
-            LIVOX_LAUNCH="msg_MID360.launch"
-            ;;
-        --mid360s)
-            LIVOX_LAUNCH="msg_MID360s.launch"
-            ;;
+        --mid360|--mid360s)
+            [[ -z "$MODEL" ]] || { usage; exit 2; }
+            MODEL="${1#--}" ;;
+        --vehicle|--mapping-config)
+            [[ -n "${2:-}" ]] || { usage; exit 2; }
+            if [[ "$1" == --vehicle ]]; then VEHICLE="$2"; else MAPPING_CONFIG="$2"; fi
+            shift ;;
         --fcu)
             if [ $# -lt 2 ] || [ -z "$2" ]; then
                 echo "[ERROR] --fcu 需要指定飞控地址，例如: --fcu /dev/ttyACM0:921600"
@@ -42,6 +49,7 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         --fcu=*)
+            [[ "$1" != --fcu= ]] || { usage; exit 2; }
             FCU_URL="${1#*=}"
             ;;
         --ignore-imu-rate)
@@ -71,18 +79,53 @@ set +u
 source "${SCRIPT_DIR}/devel/setup.bash" || exit 1
 set -u
 
-# ---- 上电预检 1：防止重复启动 ----
-if [ -z "$FCU_URL" ]; then
-    usage
-    exit 1
+# Resolve a single airframe before opening any hardware. Arguments remain separate
+# strings throughout, including when a local configuration path contains spaces.
+if [[ -n "$VEHICLE" ]]; then
+    [[ -z "$MAPPING_CONFIG" ]] || { usage; exit 2; }
+    VEHICLE="$(cd "$VEHICLE" && pwd -P)" || exit 2
+    args=("$MODE" "$VEHICLE")
+    if [[ -n "$MODEL" ]]; then args+=(--model "$MODEL"); fi
+    settings="$(python3 scripts/vehicle.py "${args[@]}")" || exit 2
+    mapfile -t fields <<<"$settings"
+    MODEL="${fields[0]}"
+    FCU_URL="${FCU_URL:-${fields[1]}}"
+    DRIVER_ARGS+=("config_file:=$VEHICLE/lidar.json")
+    COMM_ARGS+=("mavros_config:=$VEHICLE/mavros.yaml")
+    if [[ "$MODE" == calib ]]; then
+        TARGET+=("config_file:=$VEHICLE/calibration.yaml")
+    else
+        TARGET+=("config_file:=$VEHICLE/mapping.yaml")
+    fi
+    if [[ -f "$VEHICLE/control.yaml" ]]; then CONTROL_CONFIG="$VEHICLE/control.yaml"; fi
+    export UAV_DATA_DIR="${UAV_DATA_DIR:-$VEHICLE/data}"
+    echo "[INFO] 机体配置 $VEHICLE  型号 $MODEL  数据 $UAV_DATA_DIR"
+elif [[ -n "$MAPPING_CONFIG" ]]; then
+    [[ "$MODE" != calib && -f "$MAPPING_CONFIG" ]] || { usage; exit 2; }
+    TARGET+=("config_file:=$(realpath "$MAPPING_CONFIG")")
+elif [[ "$MODEL" == mid360 && "$MODE" != calib ]]; then
+    echo "[ERROR] 仓库预置外参属于 Mid360s。请用 --vehicle 或 --mapping-config 指定该机体的配置。" >&2
+    exit 2
 fi
+if [[ "$MODEL" == mid360 ]]; then LIVOX_LAUNCH="msg_MID360.launch"; fi
+FCU_URL="${FCU_URL:-/dev/ttyACM0:921600}"
+
+# ---- 上电预检 1：防止重复启动 ----
 mkdir -p logs || exit 1
 exec 9>logs/launch.lock || exit 1
 if ! flock -n 9; then
     echo "[ERROR] 同一工作空间已有建图或标定脚本在运行。"
     exit 1
 fi
+if [[ "${ROS_MASTER_URI:-}" =~ :11321(/|$) ]]; then
+    echo "[ERROR] 当前终端指向仿真专用 Master，拒绝连接设备。" >&2
+    exit 1
+fi
 if NODES="$(timeout 3 rosnode list 2>/dev/null)"; then
+    if [[ "$(timeout 3 rosparam get /use_sim_time 2>/dev/null)" == true ]]; then
+        echo "[ERROR] ROS Master 使用仿真时钟，拒绝连接设备。" >&2
+        exit 1
+    fi
     EXISTING_NODES="$(grep -E '^/(uav_ctrl_node|waypoint_demo|mavros|livox_lidar_publisher2|laserMapping|laserMapping_c|px4_realsense_bridge_node)$' <<<"$NODES" || true)"
     if [ -n "${EXISTING_NODES}" ]; then
         echo "[ERROR] 检测到以下相关 ROS 节点已在运行，请先关闭后再启动："
@@ -161,7 +204,7 @@ trap 'stop_requested 143' TERM
 trap 'stop_requested 129' HUP
 
 echo "[1/3] 启动独立 MAVROS 通信会话"
-setsid roslaunch uav_bringup communication.launch fcu_url:="$FCU_URL" </dev/null >"$MAVROS_LOG" 2>&1 &
+setsid roslaunch uav_bringup communication.launch fcu_url:="$FCU_URL" "${COMM_ARGS[@]}" </dev/null >"$MAVROS_LOG" 2>&1 &
 MAVROS_PID=$!
 echo "[INFO] MAVROS 启动器 PID=$MAVROS_PID，日志 $MAVROS_LOG"
 
@@ -195,7 +238,7 @@ if [ "${IMU_RATE_REQUESTED}" = false ]; then
 fi
 
 echo "[2/3] 后台启动 Livox 驱动 (${LIVOX_LAUNCH}，日志: ${LIVOX_LOG})..."
-setsid roslaunch --wait livox_ros_driver2 "${LIVOX_LAUNCH}" >"${LIVOX_LOG}" 2>&1 &
+setsid roslaunch --wait livox_ros_driver2 "${LIVOX_LAUNCH}" "${DRIVER_ARGS[@]}" >"${LIVOX_LOG}" 2>&1 &
 LIVOX_PID=$!
 PIDS+=("$LIVOX_PID")
 sleep 2

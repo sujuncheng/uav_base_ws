@@ -13,12 +13,16 @@
 | reject_cpp、reject_py | 模拟已到点但降落请求被拒，两个任务均非零退出 |
 | watch_cpp、watch_py | 使用实机脚本对接模拟服务，停发里程计，任务退出后控制器仍完成 4 轮请求，拒绝后可让权 |
 | no_odom | 显式跳过外部里程计检查时，预检和运行配置一致 |
-
-`tests/test_peripherals.py` 使用合成图像、临时标定和模拟回执。固件须另外使用 Arduino Servo 和 Noetic rosserial 生成的 ros_lib 分别编译。上述检查不验证真实传感器外参、机械动作或现场飞行表现。
 | stale_cpp、stale_py | 预置旧航点，分别加载缺项、空列表和拼写错误配置，脚本和 launch 不得发出任何目标 |
 | platform | 通过实机平台脚本接入合成 IMU、点云和模拟飞控，运行 FAST-LIO、桥接与控制器，验证没有自动发出任务并检查故障后的通信进程 |
 | bridge_reject、bridge_exit | 使用真实桥接节点，注入异常协方差或终止桥接。仅保留新鲜源数据和模拟 MAVROS 位姿时，预检失败、运行中失去就绪，恢复数据不重启旧任务 |
+| bridge_variance、bridge_unpaired | 高方差和不匹配的转发时戳不能通过预检。恢复后可就绪，运行中再次失效时执行定位超时流程 |
+| slow_cpp、slow_py、slow_worker | 模拟响应缓慢，验证客户端总超时、控制主循环继续运行以及过期请求不会触发模式回退 |
+
+`tests/test_peripherals.py` 使用合成图像、临时标定和模拟回执。固件须另外使用 Arduino Servo 和 Noetic rosserial 生成的 ros_lib 分别编译。上述检查不验证真实传感器外参、机械动作或现场飞行表现。
+
+`python3 tests/test_profiles.py` 校验档案隔离和两种机型的 launch 参数传递，并检查示例拒绝不匹配的目标环境。不同网络命名空间仍共享本工作空间的文件锁，运行完整回归时请关闭同一工作空间的其他仿真。
 
 `python3 tests/test_supervisor.py` 在临时目录中用替身进程检查启动互斥、控制器存活时的退出保护、驱动与建图退出后保留通信、通信退出时清理。故障测试的模拟服务会故意拒绝请求，预期终态可为 `LAND_FAILED`，只验证软件状态机，未验证实际飞行结果。
 
-另行运行 `bash tests/run_offline.sh` 验证定位侧四个包。测试复制临时工作空间，检查驱动 SDK 模拟、标定求解、150/200 Hz 合成 IMU、建图及桥接。完整构建需要 Livox SDK2 以及[定位依赖](../docs/localization.md)。
+另行运行 `bash tests/run_offline.sh` 验证六个定位相关包。测试复制临时工作空间，检查驱动 SDK 模拟、标定求解、150/200 Hz 合成 IMU、世界系与机体系点云、里程计转发及无控制输出。完整构建需要 Livox SDK2 以及[定位依赖](../docs/localization.md)。

@@ -28,7 +28,7 @@ add_dependencies(waypoint_demo_cpp ${catkin_EXPORTED_TARGETS})
 target_link_libraries(waypoint_demo_cpp ${catkin_LIBRARIES})
 
 catkin_install_python(PROGRAMS
-  scripts/waypoint_demo.py
+  scripts/waypoint_demo.py scripts/run_mission.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 

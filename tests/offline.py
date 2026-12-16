@@ -181,12 +181,18 @@ def pipeline(calibration, imu_hz):
         pkg, launch, topic = "fast_lio", "mapping_mid360.launch", "/Odometry"
     imu = rospy.Publisher("/mavros/imu/data_raw", Imu, queue_size=100)
     lidar = rospy.Publisher("/livox/lidar", CustomMsg, queue_size=10)
-    messages, bodies = [], []
+    messages, bodies, world, forwarded = [], [], [], []
+    subscriptions = []
+    if not calibration:
+        # The only active nodes are mapping, bridge and their TF publishers.
+        subscriptions.append(rospy.Subscriber("/cloud_registered", PointCloud2, world.append, queue_size=3))
+        subscriptions.append(rospy.Subscriber("/mavros/odometry/out", Odometry, forwarded.append))
     odom = rospy.Subscriber(topic, Odometry, messages.append)
     body = rospy.Subscriber("/cloud_registered_body", PointCloud2,
                             lambda m: bodies.append(m.header.stamp.to_sec()))
     normal, distant = scan(), scan(30)
-    with process(pkg, "roslaunch", "--wait", pkg, launch) as node, ExitStack() as stack:
+    start = (pkg, launch) if calibration else ("uav_bringup", "localization.launch")
+    with process(pkg, "roslaunch", "--wait", *start) as node, ExitStack() as stack:
         if calibration:
             preflight = stack.enter_context(process("preflight", sys.executable, "scripts/check_sensors.py"))
             wait_for(lambda: imu.get_num_connections() >= 2 and lidar.get_num_connections() >= 2,
@@ -221,14 +227,22 @@ def pipeline(calibration, imu_hz):
         assert len(stamps) >= 10 and all(a < b for a, b in zip(stamps, stamps[1:])), stamps
         assert all(math.isfinite(x) and x >= 0 for m in messages for x in m.pose.covariance[::7])
         if not calibration:
-            for source in (stamps, bodies):
+            assert len(world) >= 10 and len(forwarded) >= 10
+            assert all(m.header.frame_id == "camera_init" and m.width * m.height > 0 for m in world)
+            assert all(m.header.frame_id == "odom" and m.child_frame_id == "base_link" for m in forwarded)
+            assert all(m.header.frame_id == "camera_init" and m.child_frame_id == "body" for m in messages)
+            source_ids = {m.header.stamp.to_nsec() for m in messages}
+            assert all(m.header.stamp.to_nsec() in source_ids for m in forwarded)
+            assert not any(t.startswith("/uav_ctrl/") or t.startswith("/mavros/setpoint")
+                           for t, _ in rospy.get_published_topics())
+            for source in (stamps, bodies, [m.header.stamp.to_sec() for m in world]):
                 frames = [round((t - t0 - 0.099) * 10) for t in source]
                 assert not {10, 11, 15, 16, 21, 22}.intersection(frames), frames
                 assert all(any(a <= i <= b for i in frames)
                            for a, b in [(4, 9), (12, 14), (17, 20), (24, 29)]), frames
     if calibration:
         assert result.read_text() == "previous", "calibration overwrote prior result"
-    for t in (imu, lidar, odom, body):
+    for t in (imu, lidar, odom, body, *subscriptions):
         t.unregister()
     print("PASS", pkg, imu_hz, "Hz IMU,", len(messages), "odometry messages", flush=True)
 

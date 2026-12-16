@@ -9,7 +9,7 @@ export ROS_HOME
 ROS_HOME="$(mktemp -d "$PWD/logs/regression.XXXXXXXX")"
 export ROS_IP=127.0.0.1 ROS_MASTER_URI=http://127.0.0.1:11311
 unset ROS_HOSTNAME
-cases=(freshness authority sim_session hover_cpp hover_py reject_cpp reject_py watch_cpp watch_py no_odom stale_cpp stale_py bridge_reject bridge_exit platform)
+cases=(freshness authority slow_worker sim_session hover_cpp hover_py reject_cpp reject_py slow_cpp slow_py watch_cpp watch_py no_odom stale_cpp stale_py bridge_reject bridge_exit bridge_variance bridge_unpaired platform)
 if (($#)); then cases=("$@"); fi
 for test_case in "${cases[@]}"; do
     echo "Testing $test_case"

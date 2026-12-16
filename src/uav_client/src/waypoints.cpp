@@ -7,6 +7,8 @@
 #include <std_srvs/Trigger.h>
 
 #include <cmath>
+#include <future>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -58,6 +60,22 @@ geometry_msgs::PoseStamped makePoseCmd(const std::string& frame_id, const ros::T
   return msg;
 }
 
+// ROS 1 has no cancellation for an in-flight service call. The operation owns
+// all its state. A timeout means "outcome unknown", never retry it here.
+template <class Function>
+bool bounded(Function function, const ros::SteadyTime& start, double limit) {
+  std::packaged_task<bool()> task(std::move(function));
+  auto result = task.get_future();
+  std::thread thread(std::move(task));
+  while (ros::ok() && (ros::SteadyTime::now() - start).toSec() < limit) {
+    if (result.wait_for(std::chrono::milliseconds(10)) == std::future_status::ready) {
+      thread.join();
+      return (ros::SteadyTime::now() - start).toSec() < limit && result.get();
+    }
+  }
+  thread.detach();
+  return false;
+}
 }  // namespace
 
 bool runWaypointsAndLand(ros::NodeHandle nh, const std::vector<Waypoint>& waypoints,
@@ -156,19 +174,27 @@ bool runWaypointsAndLand(ros::NodeHandle nh, const std::vector<Waypoint>& waypoi
       rate.sleep();
     }
   }
-  std_srvs::Trigger srv;
-  if (!ros::ok() || !land.waitForExistence(ros::Duration(2))) return false;
+  const auto request = ros::SteadyTime::now();
+  const double discovery = std::min(2.0, landing_timeout);
+  if (!ros::ok() || !bounded([land, discovery]() mutable {
+        return land.waitForExistence(ros::Duration(discovery));
+      }, request, discovery)) return false;
   ros::spinOnce();
-  if (!fresh() || !state.ready || state.ctrl_state != "POSE_CTRL" || state.cancelled_stamp == prev || !land.call(srv) ||
-      !srv.response.success) {
-    ROS_ERROR("[mission] Landing not accepted");
+  if (!ros::ok() || !fresh() || !state.ready || state.ctrl_state != "POSE_CTRL" ||
+      state.cancelled_stamp == prev) return false;
+  const double response_limit = std::min(landing_timeout, seconds(request) + 2.0);
+  if (!bounded([land, request, response_limit]() mutable {
+        std_srvs::Trigger srv;
+        return ros::ok() && (ros::SteadyTime::now() - request).toSec() < response_limit &&
+               land.call(srv) && srv.response.success;
+      }, request, response_limit)) {
+    ROS_ERROR("[mission] Landing request rejected or unconfirmed. Check controller status.");
     return false;
   }
-  const auto request = ros::SteadyTime::now();
   while (ros::ok() && seconds(request) < landing_timeout) {
     ros::spinOnce();
     if (!fresh() || failed()) break;
-    if (state.ctrl_state == "LANDED") return !timed_out;
+    if (state.ctrl_state == "LANDED") return !timed_out && seconds(request) < landing_timeout;
     rate.sleep();
   }
   ROS_ERROR("[mission] Landing unconfirmed (%s)", state.ctrl_state.c_str());
