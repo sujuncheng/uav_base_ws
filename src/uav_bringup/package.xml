@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>uav_bringup</name>
+  <version>1.0.0</version>
+  <description>Platform launch groups with separate communication and localization lifetimes.</description>
+  <maintainer email="uav-team@local.dev">uav_team</maintainer>
+  <license>BSD</license>
+  <buildtool_depend>catkin</buildtool_depend>
+  <exec_depend>roslaunch</exec_depend>
+  <exec_depend>px4_realsense_bridge</exec_depend>
+  <exec_depend>fast_lio</exec_depend>
+  <exec_depend>livox_ros_driver2</exec_depend>
+  <exec_depend>lidar_imu_init</exec_depend>
+  <exec_depend>uav_ctrl</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+</package>

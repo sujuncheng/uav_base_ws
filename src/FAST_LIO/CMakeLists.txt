@@ -3,7 +3,9 @@ project(fast_lio)
 
 SET(CMAKE_BUILD_TYPE "Release")
 
-add_definitions(-DROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/\")
+add_definitions(-DLIO_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/\"
+                -DLIO_DEVEL_DIR=\"${CATKIN_DEVEL_PREFIX}/\"
+                -DLIO_PACKAGE=\"${PROJECT_NAME}\")
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fexceptions" )
 set(CMAKE_CXX_STANDARD 14)
@@ -83,3 +85,6 @@ add_dependencies(fastlio_mapping
   ${catkin_EXPORTED_TARGETS}
 )
 target_link_libraries(fastlio_mapping ${catkin_LIBRARIES} ${PCL_LIBRARIES})
+
+install(TARGETS fastlio_mapping RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
+install(DIRECTORY launch config rviz_cfg DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})

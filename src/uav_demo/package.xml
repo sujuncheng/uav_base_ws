@@ -8,6 +8,7 @@
   <license>BSD</license>
 
   <buildtool_depend>catkin</buildtool_depend>
+  <depend>uav_client</depend>
   <depend>roscpp</depend>
   <depend>xmlrpcpp</depend>
   <depend>rospy</depend>

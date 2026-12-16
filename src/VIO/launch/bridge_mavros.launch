@@ -10,6 +10,7 @@
   <!-- Launch bridge to trans data -->
   <group if="$(arg enable_bridge)">
     <include file="$(find px4_realsense_bridge)/launch/bridge_lidar.launch" >
+      <arg name="required" value="false"/>
     </include>
   </group>
 

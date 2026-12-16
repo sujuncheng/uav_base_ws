@@ -14,13 +14,16 @@ cleanup() {
 }
 trap cleanup EXIT
 cd "$work"
+unset UAV_DATA_DIR
 rsync -a --exclude=.git --exclude=src/CMakeLists.txt --exclude='*/result/*' \
     --exclude='*/Log/*' --exclude='*/PCD/*' --exclude='*.bag' --exclude='*.pcd' \
     "$root"/{src,scripts,tests} .
 mkdir -p src/LiDAR_IMU_Init/result
 # shellcheck disable=SC1091
 source /opt/ros/noetic/setup.bash
-catkin_make -j"${JOBS:-4}" -l"${JOBS:-4}" -DCMAKE_CXX_FLAGS=-D_GLIBCXX_ASSERTIONS \
+catkin_make -j"${JOBS:-4}" -l"${JOBS:-4}" \
+    -DCATKIN_WHITELIST_PACKAGES="livox_ros_driver2;fast_lio;lidar_imu_init;px4_realsense_bridge" \
+    -DCMAKE_CXX_FLAGS=-D_GLIBCXX_ASSERTIONS \
     -DLIVOX_WS_PARALLEL="${LIVOX_WS_PARALLEL:-ON}" >build.log 2>&1 || {
     tail -n 60 build.log
     exit 1

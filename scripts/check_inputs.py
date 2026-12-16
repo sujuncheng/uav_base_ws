@@ -13,11 +13,13 @@ from nav_msgs.msg import Odometry
 
 def valid_pose(pose):
     p, q = pose.position, pose.orientation
-    return (all(math.isfinite(v) for v in (p.x, p.y, p.z, q.x, q.y, q.z, q.w))
-            and q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w > 1e-6)
+    norm = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w
+    return all(math.isfinite(v) for v in (p.x, p.y, p.z, norm)) and norm > 1e-6
 
 
 def main(profile, config):
+    if profile not in ("sim", "physical", "no_odom"):
+        raise ValueError("Unknown preflight profile")
     sim = profile == "sim"
     with open(config, encoding="utf8") as stream:
         cfg = yaml.safe_load(stream)
@@ -35,7 +37,17 @@ def main(profile, config):
             lambda m: all(math.isfinite(v) for v in (m.twist.linear.x, m.twist.linear.y, m.twist.linear.z)))
     }
     if profile == "physical" and cfg["use_ext_odom"]:
-        inputs[cfg["ext_odom_topic"]] = (
+        source = rospy.resolve_name(cfg["ext_odom_topic"])
+        output = rospy.resolve_name(cfg.get("bridge_odom_topic", "/mavros/odometry/out"))
+        if source == output or source in inputs or output in inputs:
+            raise ValueError("Odometry topics must be distinct")
+        inputs[output] = (
+            Odometry, 2, cfg["ext_odom_timeout"],
+            lambda m: m.header.frame_id == "odom" and m.child_frame_id == "base_link"
+            and valid_pose(m.pose.pose)
+            and all(math.isfinite(v) and (i % 7 != 0 or v >= 0)
+                    for i, v in enumerate(m.pose.covariance)))
+        inputs[source] = (
             Odometry, 2, cfg["ext_odom_timeout"],
             lambda m: m.header.frame_id == "camera_init" and m.child_frame_id == "body"
             and valid_pose(m.pose.pose))
@@ -55,8 +67,13 @@ def main(profile, config):
                    for k, v in inputs.items()]
     deadline = time.monotonic() + (45 if sim else 8)
     while not rospy.is_shutdown():
-        missing = [key for key, (_, n, ttl, _) in inputs.items()
-                   if samples[key][0] < n or time.monotonic() - samples[key][2] > ttl]
+        now, wall = rospy.Time.now(), time.monotonic()
+        missing = []
+        for key, (_, n, ttl, _) in inputs.items():
+            count, stamp, receipt = samples[key]
+            if (count < n or wall - receipt >= ttl
+                    or not -cfg["stamp_tolerance"] <= (now - stamp).to_sec() < ttl):
+                missing.append(key)
         if not missing:
             print("[INFO] 有效数据流", ", ".join(inputs))
             return 0

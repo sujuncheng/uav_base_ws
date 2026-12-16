@@ -1,6 +1,8 @@
 #ifndef COMMON_LIB_H
 #define COMMON_LIB_H
 
+#include "../../lio_output.hpp"
+
 #include <so3_math.h>
 #include <Eigen/Eigen>
 #include <pcl/point_types.h>

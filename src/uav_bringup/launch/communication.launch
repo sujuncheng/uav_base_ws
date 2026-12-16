@@ -1,0 +1,7 @@
+<launch>
+  <arg name="fcu_url" default="/dev/ttyACM0:921600"/>
+  <include file="$(find px4_realsense_bridge)/launch/bridge_mavros.launch">
+    <arg name="fcu_url" value="$(arg fcu_url)"/>
+    <arg name="enable_bridge" value="false"/>
+  </include>
+</launch>

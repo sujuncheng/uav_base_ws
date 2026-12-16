@@ -9,16 +9,26 @@ case "${1:-}" in
     --sitl-gui) display_mode=--gui; : "${DISPLAY:?需要可用的图形桌面}" ;;
     *) exit 2 ;;
 esac
-catkin_make -j4
+bash build.sh full
 catkin_make run_tests_uav_ctrl -j4
 catkin_test_results build/test_results
 catkin_make install -j4
 (
     # shellcheck disable=SC1091
     source install/setup.bash
-    for name in uav_sim uav_cam uav_servo uav_demo uav_ctrl; do
+    for name in livox_ros_driver2 fast_lio lidar_imu_init px4_realsense_bridge \
+                uav_bringup uav_client uav_sim uav_cam uav_servo uav_demo uav_ctrl; do
         test "$(rospack find "$name")" = "$PWD/install/share/$name"
     done
+    for binary in fast_lio/fastlio_mapping lidar_imu_init/fastlio_mapping_c \
+                  px4_realsense_bridge/px4_realsense_bridge_node livox_ros_driver2/livox_ros_driver2_node; do
+        test -x "install/lib/$binary"
+    done
+    python3 -c 'from uav_client import run_waypoints_and_land'
+    roslaunch --nodes uav_bringup communication.launch
+    roslaunch --nodes uav_bringup localization.launch
+    roslaunch --nodes lidar_imu_init livox_mid360.launch
+    roslaunch --nodes livox_ros_driver2 msg_MID360s.launch
     test -s install/share/uav_sim/launch/sim.launch
     test -s install/share/uav_sim/worlds/empty.world
     roslaunch --nodes uav_cam camera.launch
@@ -28,6 +38,7 @@ catkin_make install -j4
     roslaunch --nodes uav_demo waypoint_py.launch
     python3 tests/test_peripherals.py
 )
+python3 tests/test_supervisor.py
 bash tests/run_ros_tests.sh
 if [[ -n "$display_mode" ]]; then
     for version in --cpp --py; do

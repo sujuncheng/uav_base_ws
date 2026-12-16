@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>uav_client</name>
+  <version>1.0.0</version>
+  <description>Reusable ROS waypoint clients for C++ and Python.</description>
+
+  <maintainer email="uav-team@local.dev">uav_team</maintainer>
+  <license>BSD</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+  <depend>roscpp</depend>
+  <depend>rospy</depend>
+  <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>geometry_msgs</depend>
+
+  <export/>
+</package>

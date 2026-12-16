@@ -27,4 +27,4 @@ if [ "${CLEAN}" = true ]; then
 fi
 
 echo "Building ROS1 Catkin workspace in ${WS_DIR} ..."
-catkin_make
+exec bash "$WS_DIR/build.sh" full

@@ -10,6 +10,8 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}" || exit 1
 
+PLATFORM_ONLY=false
+AUTO_START=true
 DEMO_LAUNCH="waypoint_cpp.launch"
 GUI_ARG="true"
 if [ -z "${DISPLAY:-}" ]; then
@@ -17,11 +19,13 @@ if [ -z "${DISPLAY:-}" ]; then
 fi
 
 usage() {
-    echo "Usage: bash start_sim_demo.sh [--cpp|--py] [--headless|--gui]"
+    echo "Usage: bash start_sim_demo.sh [--cpp|--py] [--headless|--gui] [--platform-only [--auto-start]]"
 }
 
 for arg in "$@"; do
     case "$arg" in
+        --platform-only) PLATFORM_ONLY=true; AUTO_START=false ;;
+        --auto-start) AUTO_START=true ;;
         --py)       DEMO_LAUNCH="waypoint_py.launch" ;;
         --cpp)      DEMO_LAUNCH="waypoint_cpp.launch" ;;
         --headless) GUI_ARG="false" ;;
@@ -100,7 +104,11 @@ if ! command -v ss >/dev/null || ss -ltn | grep -Eq ':(11321|11355) '; then
     exit 1
 fi
 LOG_DIR="${SCRIPT_DIR}/logs"
-mkdir -p "${LOG_DIR}"
+mkdir -p "${LOG_DIR}" || exit 1
+exec 9>logs/launch.lock || exit 1
+flock -n 9 || { echo "[ERROR] 已有实机或仿真会话"; exit 1; }
+exec 8>logs/controller.lock || exit 1
+flock -n 8 || { echo "[ERROR] 已有控制器或仿真会话"; exit 1; }
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 SIM_LOG="${LOG_DIR}/sim_${TIMESTAMP}.log"
 CTRL_LOG="${LOG_DIR}/sim_ctrl_${TIMESTAMP}.log"
@@ -213,12 +221,17 @@ if ! check_inputs 52 sim || ! kill -0 "$SIM_PID" 2>/dev/null; then
 fi
 echo "[2/3] 启动仿真控制器 $CTRL_LOG"
 UAV_SIM_RUN_ID="$SIM_RUN_ID" setsid roslaunch "${LAUNCH_TIMEOUTS[@]}" --wait \
-    uav_ctrl ctrl.launch if_physical:=false sim_auto_start:=true \
+    uav_ctrl ctrl.launch if_physical:=false sim_auto_start:="$AUTO_START" \
     goal_heartbeat_timeout:=1.0 >"$CTRL_LOG" 2>&1 &
 CTRL_PID=$!
 sleep 1
 if ! kill -0 "$CTRL_PID" 2>/dev/null; then
     tail -n 20 "$CTRL_LOG"
+    exit 1
+fi
+if [[ "$PLATFORM_ONLY" == true ]]; then
+    echo "[3/3] 仿真平台已启动，sim_auto_start=$AUTO_START，使用 $ROS_MASTER_URI 接入上层任务；Ctrl+C 退出。"
+    wait -n
     exit 1
 fi
 echo "[3/3] 启动航点任务 $DEMO_LAUNCH"

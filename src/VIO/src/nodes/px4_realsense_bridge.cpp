@@ -65,8 +65,9 @@ void PX4_Realsense_Bridge::odomCallback(const nav_msgs::Odometry& msg) {
       quat_valid;
 
   const auto& cov = msg.pose.covariance;
-  if (!pose_valid || !validCovariance(cov)) {
-    ROS_WARN_THROTTLE(1.0, "Dropping invalid odometry pose or covariance");
+  if (msg.header.frame_id != "camera_init" || msg.child_frame_id != "body" ||
+      !pose_valid || !validCovariance(cov)) {
+    ROS_WARN_THROTTLE(1.0, "Dropping invalid odometry frame, pose or covariance");
     setStatus(MAV_STATE::MAV_STATE_FLIGHT_TERMINATION);
     return;
   }

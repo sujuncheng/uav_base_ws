@@ -18,7 +18,8 @@ roslaunch uav_ctrl ctrl.launch if_physical:=true
 | `/mavros/state` | 连接、解锁与模式。默认 2.5 秒超时 |
 | `/mavros/local_position/pose` | `map` 融合位姿，默认 0.5 秒超时 |
 | `/mavros/local_position/velocity_local` | 用三维速度模长判断是否稳定，缺失时不确认到点 |
-| `/Odometry` | 实机默认启用。要求 `camera_init → body`，仅检查数据流，不能证明 EKF2 已采纳 |
+| `/Odometry` | 实机默认启用。要求 `camera_init → body`，对应 `ext_odom_topic` |
+| `/mavros/odometry/out` | 与原始里程计同时启用，检查 `odom → base_link`、位姿、协方差及原始时间戳，对应 `bridge_odom_topic`。仅说明桥接已发布，不能证明 EKF2 已采纳 |
 
 各输入需使用同一时钟域，时间戳非零、递增且在有效期内。未来容差默认 0.1 秒，同时按单调时钟检查接收超时。无效消息不刷新有效期。实机不可启用 `/use_sim_time`。参见 [时间检查](src/freshness.hpp)。
 
@@ -28,6 +29,7 @@ roslaunch uav_ctrl ctrl.launch if_physical:=true
 
 | 名称 | 类型 | 行为 |
 |---|---|---|
+| `localization_status` | 发布 std_msgs/String | `POSE_STALE` 位姿无效或过期，`SOURCE_STALE` 缺原始数据，`BRIDGE_STALE` 缺有效转发，`POSE_ONLY` 未启用里程计检查，`OK` 三路数据有效。按此顺序报告缺失项，启动时也适用 |
 | `cmd_pose` | 订阅 geometry_msgs/PoseStamped | 时间戳兼作目标 ID。默认 1 秒有效，必须晚于上一条已接收指令。重复当前 ID 不重置进度 |
 | `goal_heartbeat` | 订阅 std_msgs/Time | 同一发布节点以 10 Hz 发送当前目标的原始 stamp。默认 1 秒无心跳会取消并保持当前位置，设为 0 可关闭该监测 |
 | `cmd_vel` | 订阅 geometry_msgs/TwistStamped | 新鲜的线速度和 angular.z。XY 按向量限幅，默认 0.8 m/s。指令默认 0.5 秒失效，失效后保持当前位置 |

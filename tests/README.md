@@ -15,3 +15,10 @@
 | no_odom | 显式跳过外部里程计检查时，预检和运行配置一致 |
 
 `tests/test_peripherals.py` 使用合成图像、临时标定和模拟回执。固件须另外使用 Arduino Servo 和 Noetic rosserial 生成的 ros_lib 分别编译。上述检查不验证真实传感器外参、机械动作或现场飞行表现。
+| stale_cpp、stale_py | 预置旧航点，分别加载缺项、空列表和拼写错误配置，脚本和 launch 不得发出任何目标 |
+| platform | 通过实机平台脚本接入合成 IMU、点云和模拟飞控，运行 FAST-LIO、桥接与控制器，验证没有自动发出任务并检查故障后的通信进程 |
+| bridge_reject、bridge_exit | 使用真实桥接节点，注入异常协方差或终止桥接。仅保留新鲜源数据和模拟 MAVROS 位姿时，预检失败、运行中失去就绪，恢复数据不重启旧任务 |
+
+`python3 tests/test_supervisor.py` 在临时目录中用替身进程检查启动互斥、控制器存活时的退出保护、驱动与建图退出后保留通信、通信退出时清理。故障测试的模拟服务会故意拒绝请求，预期终态可为 `LAND_FAILED`，只验证软件状态机，未验证实际飞行结果。
+
+另行运行 `bash tests/run_offline.sh` 验证定位侧四个包。测试复制临时工作空间，检查驱动 SDK 模拟、标定求解、150/200 Hz 合成 IMU、建图及桥接。完整构建需要 Livox SDK2 以及[定位依赖](../docs/localization.md)。

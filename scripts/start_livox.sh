@@ -1,11 +1,14 @@
 #!/bin/bash
-# Shared supervisor for the two workspace entry points.
+# Communication owns its own ROS launch session. Localization is supervised separately.
 set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 cd "$SCRIPT_DIR" || exit 1
 case "$1" in
-    lio)   ENTRY=start_px4_LIO.sh; BRIDGE=true;  TARGET=(fast_lio mapping_mid360.launch) ;;
-    calib) ENTRY=start_calibration.sh; BRIDGE=false; TARGET=(lidar_imu_init livox_mid360.launch) ;;
+    lio|platform)
+        ENTRY=start_px4_LIO.sh
+        if [[ "$1" == platform ]]; then ENTRY=start_physical.sh; fi
+        TARGET=(uav_bringup localization.launch) ;;
+    calib) ENTRY=start_calibration.sh; TARGET=(lidar_imu_init livox_mid360.launch) ;;
     *) exit 2 ;;
 esac
 MODE="$1"
@@ -74,13 +77,13 @@ if [ -z "$FCU_URL" ]; then
     exit 1
 fi
 mkdir -p logs || exit 1
-exec 9>logs/launch.lock
+exec 9>logs/launch.lock || exit 1
 if ! flock -n 9; then
     echo "[ERROR] 同一工作空间已有建图或标定脚本在运行。"
     exit 1
 fi
 if NODES="$(timeout 3 rosnode list 2>/dev/null)"; then
-    EXISTING_NODES="$(grep -E '^/(mavros|livox_lidar_publisher2|laserMapping|laserMapping_c|px4_realsense_bridge_node)$' <<<"$NODES" || true)"
+    EXISTING_NODES="$(grep -E '^/(uav_ctrl_node|waypoint_demo|mavros|livox_lidar_publisher2|laserMapping|laserMapping_c|px4_realsense_bridge_node)$' <<<"$NODES" || true)"
     if [ -n "${EXISTING_NODES}" ]; then
         echo "[ERROR] 检测到以下相关 ROS 节点已在运行，请先关闭后再启动："
         echo "${EXISTING_NODES}"
@@ -114,10 +117,24 @@ MAVROS_LOG="${LOG_DIR}/${MODE}_mavros_${TIMESTAMP}.log"
 LIVOX_LOG="${LOG_DIR}/${MODE}_livox_${TIMESTAMP}.log"
 
 PIDS=()
-cleanup() {
-    trap - EXIT
-    trap '' INT TERM HUP
-    # Terminate only our own launchers. Let roslaunch reap its child processes.
+PROTECT_COMM=false
+
+# After localization has started, never tear down a live controller's transport.
+# On an unavailable Master, fail conservatively.
+stop_requested() {
+    local nodes
+    if [[ "$PROTECT_COMM" == true ]] && kill -0 "$MAVROS_PID" 2>/dev/null; then
+        if pgrep -x uav_ctrl_node >/dev/null ||
+           ! nodes="$(timeout 3 rosnode list 2>/dev/null)" ||
+           grep -qx '/uav_ctrl_node' <<<"$nodes"; then
+            echo "[WARN] 控制器仍在运行或无法核实状态，保留通信。请先确认飞控状态并结束控制器。"
+            return
+        fi
+    fi
+    exit "$1"
+}
+
+stop_localization() {
     local pid
     for pid in "${PIDS[@]}"; do
         kill -TERM "$pid" 2>/dev/null || true
@@ -125,17 +142,28 @@ cleanup() {
     for pid in "${PIDS[@]}"; do
         wait "$pid" 2>/dev/null || true
     done
+    PIDS=()
+}
+
+cleanup() {
+    trap - EXIT
+    trap '' INT TERM HUP
+    stop_localization
+    if [[ -n "${MAVROS_PID:-}" ]]; then
+        kill -TERM "$MAVROS_PID" 2>/dev/null || true
+        wait "$MAVROS_PID" 2>/dev/null || true
+    fi
     echo "[INFO] 已退出。日志保存在 $MAVROS_LOG 和 $LIVOX_LOG"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+trap 'stop_requested 130' INT
+trap 'stop_requested 143' TERM
+trap 'stop_requested 129' HUP
 
-echo "[1/3] 启动 MAVROS，里程计桥接 enable_bridge:=$BRIDGE"
-roslaunch px4_realsense_bridge bridge_mavros.launch fcu_url:="$FCU_URL" enable_bridge:="$BRIDGE" >"$MAVROS_LOG" 2>&1 &
+echo "[1/3] 启动独立 MAVROS 通信会话"
+setsid roslaunch uav_bringup communication.launch fcu_url:="$FCU_URL" </dev/null >"$MAVROS_LOG" 2>&1 &
 MAVROS_PID=$!
-PIDS+=("$MAVROS_PID")
+echo "[INFO] MAVROS 启动器 PID=$MAVROS_PID，日志 $MAVROS_LOG"
 
 echo "[INFO] 等待 MAVROS 并请求 200 Hz HIGHRES_IMU 数据..."
 IMU_RATE_REQUESTED=false
@@ -167,7 +195,7 @@ if [ "${IMU_RATE_REQUESTED}" = false ]; then
 fi
 
 echo "[2/3] 后台启动 Livox 驱动 (${LIVOX_LAUNCH}，日志: ${LIVOX_LOG})..."
-roslaunch --wait livox_ros_driver2 "${LIVOX_LAUNCH}" >"${LIVOX_LOG}" 2>&1 &
+setsid roslaunch --wait livox_ros_driver2 "${LIVOX_LAUNCH}" >"${LIVOX_LOG}" 2>&1 &
 LIVOX_PID=$!
 PIDS+=("$LIVOX_PID")
 sleep 2
@@ -192,7 +220,7 @@ if ! timeout -k 2 15 python3 scripts/check_sensors.py "${PREFLIGHT[@]}"; then
     echo "[ERROR] 传感器数据预检失败，停止启动。"
     exit 1
 fi
-for pid in "${PIDS[@]}"; do
+for pid in "$MAVROS_PID" "${PIDS[@]}"; do
     if ! kill -0 "$pid" 2>/dev/null; then
         echo "[ERROR] 预检期间后台进程退出。"
         exit 1
@@ -201,11 +229,34 @@ done
 
 echo "[3/3] 启动 ${TARGET[*]}，按 Ctrl+C 结束。"
 if [ "$MODE" = calib ]; then
-    echo "[INFO] 请等待精标定完成，结果保存在 src/LiDAR_IMU_Init/result/Initialization_result.txt"
+    RESULT_DIR="src/LiDAR_IMU_Init/result"
+    if [[ -n "${UAV_DATA_DIR:-}" ]]; then RESULT_DIR="$UAV_DATA_DIR/lidar_imu_init/result"; fi
+    echo "[INFO] 请等待精标定完成，结果保存在 $RESULT_DIR/Initialization_result.txt"
 fi
-roslaunch --wait "${TARGET[@]}" rviz:="$RVIZ_ENABLE" &
+setsid roslaunch --wait "${TARGET[@]}" rviz:="$RVIZ_ENABLE" &
 PIDS+=("$!")
-# A required node exiting stops the entire pipeline, including RViz.
-wait -n
-echo "[ERROR] 有关键进程退出，正在关闭其余节点。"
-exit 1
+if [[ "$MODE" != calib ]]; then PROTECT_COMM=true; fi
+if [[ "$MODE" == platform ]]; then
+    # shellcheck source=scripts/demo_common.sh
+    source scripts/demo_common.sh || exit 1
+    if start_controller physical config; then
+        echo "[INFO] 基础平台已启动，未发送航点。任务由独立终端启动。"
+    else
+        echo "[ERROR] 控制器未确认启动。保留基础服务供排查，未启动任何任务。"
+    fi
+fi
+
+# An interrupted wait does not imply that a child exited.
+while :; do
+    kill -0 "$MAVROS_PID" 2>/dev/null || { echo "[ERROR] MAVROS 已退出"; exit 1; }
+    for pid in "${PIDS[@]}"; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            if [[ "$MODE" == calib ]]; then exit 1; fi
+            echo "[ERROR] 驱动、桥接或建图已退出。保留 MAVROS 与 ROS Master，确认控制器已停止后按 Ctrl+C 退出。"
+            stop_localization
+            while kill -0 "$MAVROS_PID" 2>/dev/null; do wait "$MAVROS_PID"; done
+            exit 1
+        fi
+    done
+    wait -n
+done

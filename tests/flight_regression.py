@@ -1,6 +1,7 @@
 """Integration checks with simulated ROS messages. Launch via run_ros_tests.sh only."""
 import math
 import os
+from pathlib import Path
 import socket
 import subprocess
 import sys
@@ -76,12 +77,20 @@ def emit(_):
     pose.pose.orientation.w = 1
     pose.pose.position.x = 0.4
     pose_pub.publish(pose)
-    if odom_on:
+    if odom_on and case != "platform":
         odom = Odometry(child_frame_id="body")
         odom.header.stamp = pose.header.stamp
         odom.header.frame_id = "camera_init"
         odom.pose.pose = pose.pose
+        if bad_cov:
+            odom.pose.covariance = [float("nan")] + [0.] * 35
         odom_pub.publish(odom)
+        if not real_bridge:
+            forwarded = Odometry(child_frame_id="base_link")
+            forwarded.header.stamp = odom.header.stamp
+            forwarded.header.frame_id = "odom"
+            forwarded.pose = odom.pose
+            forwarded_pub.publish(forwarded)
     velocity = TwistStamped()
     velocity.header = pose.header
     speed_pub.publish(velocity)
@@ -108,6 +117,9 @@ rospy.init_node("regression")
 mode = "POSCTL" if case == "authority" else "OFFBOARD"
 state_on, odom_on = True, case != "no_odom"
 armed, pose_on = True, True
+real_bridge = case in ("bridge_reject", "bridge_exit", "platform")
+bad_cov = False
+health, readiness, outputs = [], [], []
 arm_calls = []
 phase = ""
 lag = 4 if case == "freshness" else 0
@@ -115,9 +127,14 @@ goals, points, requested, modes = [], [], [], []
 state_pub = pub("/mavros/state", State)
 pose_pub = pub("/mavros/local_position/pose", PoseStamped)
 odom_pub = pub("/Odometry", Odometry)
+if not real_bridge:
+    forwarded_pub = pub("/mavros/odometry/out", Odometry)
 speed_pub = pub("/mavros/local_position/velocity_local", TwistStamped)
 cmd = pub("/uav_ctrl/cmd_vel", TwistStamped)
 subscriptions = [sub("/uav_ctrl/state", String, phase_cb),
+                 sub("/uav_ctrl/localization_status", String, lambda m: health.append(m.data)),
+                 sub("/uav_ctrl/ready", Bool, lambda m: readiness.append(m.data)),
+                 sub("/mavros/odometry/out", Odometry, outputs.append),
                  sub("/mavros/setpoint_raw/local", PositionTarget, points.append),
                  sub("/uav_ctrl/cmd_pose", PoseStamped, goals.append)]
 services = [rospy.Service("/mavros/cmd/land", CommandTOL, land_cb),
@@ -174,7 +191,7 @@ elif case.startswith("watch_") or case == "no_odom":
         assert pose_pub.get_num_connections() > 0
         mode = "POSCTL"
         wait_for(lambda: phase == "RELEASED")
-elif case.startswith("reject_"):
+elif case.startswith(("reject_", "stale_")):
     ready_pub = pub("/uav_ctrl/ready", Bool)
     ctrl_pub = pub("/uav_ctrl/state", String)
     accepted_pub = pub("/uav_ctrl/accepted_stamp", Time)
@@ -184,9 +201,45 @@ elif case.startswith("reject_"):
     subscriptions.append(sub("/uav_ctrl/goal_heartbeat", Time, lambda _: None))
     services.append(rospy.Service("/uav_ctrl/land", Trigger, reject_landing))
     feedback = rospy.Timer(rospy.Duration(0.05), send_feedback)
-    rospy.set_param("/mission/waypoints", [[0, 0, 1]])
-    mission = run("rosrun", "uav_demo", binary, "__name:=mission")
-    assert mission.wait(timeout=7) == 1 and len(requested) == 1
+    if case.startswith("reject_"):
+        rospy.set_param("/mission/waypoints", [[0, 0, 1]])
+        mission = run("rosrun", "uav_demo", binary, "__name:=mission")
+        assert mission.wait(timeout=7) == 1 and len(requested) == 1
+    else:
+        launch = "waypoint_" + case.split("_")[1] + ".launch"
+        path = Path(os.environ["ROS_HOME"]) / "incomplete.yaml"
+        for config in ("frame_id: map", "waypoints: []", "wayponts: [[0,0,1]]"):
+            path.write_text(config + "\nstartup_timeout: 1.0\n")
+            rospy.set_param("/waypoint_demo/waypoints", [[0.7, 0, 1]])
+            shell = run("bash", "-c", 'source devel/setup.bash; SCRIPT_DIR=$PWD; '
+                        'source scripts/demo_common.sh; run_waypoints "$1" "$2"', "test", launch, str(path))
+            assert shell.wait(timeout=5) != 0 and not goals
+            mission = run("roslaunch", "uav_demo", launch, "config_file:=" + str(path))
+            mission.wait(timeout=6)
+            assert not goals and not rospy.get_param("/waypoint_demo/waypoints", [])
+elif case == "platform":
+    from platform_fixture import run_platform
+    run_platform(run, wait_for, lambda: phase, goals, outputs, requested)
+elif real_bridge:
+    bridge = run("roslaunch", "--wait", "px4_realsense_bridge", "bridge_lidar.launch")
+    ctrl = run("roslaunch", "uav_ctrl", "ctrl.launch", "if_physical:=true")
+    wait_for(lambda: phase == "HOVER" and health[-1:] == ["OK"] and readiness[-1:] == [True])
+    check = ("python3", "scripts/check_inputs.py", "physical", "src/uav_ctrl/config/uav_ctrl.yaml")
+    assert run(*check).wait(timeout=11) == 0 and outputs
+    if case == "bridge_reject":
+        bad_cov = True  # The bridge stays up and receives current samples.
+    else:
+        bridge.terminate()
+        bridge.wait(timeout=8)
+    wait_for(lambda: health[-1:] == ["BRIDGE_STALE"] and requested)
+    count = len(outputs)
+    assert readiness[-1:] == [False] and phase == "LANDING"
+    assert run(*check).wait(timeout=11) == 1
+    assert count == len(outputs) and not readiness[-1] and health[-1] == "BRIDGE_STALE"
+    if bad_cov:
+        bad_cov = False
+        wait_for(lambda: health[-1] == "OK" and len(outputs) > count)
+        assert not readiness[-1]  # Recovery cannot reinstate the old control session.
 else:
     ctrl = run("roslaunch", "uav_ctrl", "ctrl.launch", "if_physical:=true")
     if case == "freshness":
@@ -245,4 +298,9 @@ else:
         assert not requested
     else:
         raise ValueError(case)
+timer.shutdown()
+timer.join(1)
+if case.startswith(("reject_", "stale_")):
+    feedback.shutdown()
+    feedback.join(1)
 print("PASS", case, phase, "land requests", len(requested))

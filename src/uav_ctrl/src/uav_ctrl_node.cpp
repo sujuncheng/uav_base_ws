@@ -88,6 +88,8 @@ class UavBaseController {
     if (ext_odom_enabled_) {
       ext_odom_sub_ =
           nh_.subscribe<nav_msgs::Odometry>(ext_odom_topic_, 10, &UavBaseController::extOdomCb, this);
+      forwarded_sub_ = nh_.subscribe<nav_msgs::Odometry>(
+          bridge_odom_topic_, 10, &UavBaseController::forwardedCb, this);
       ROS_INFO("[uav_ctrl] External SLAM watchdog ENABLED on %s (timeout=%.2f s)", ext_odom_topic_.c_str(),
                ext_odom_timeout_);
     }
@@ -102,6 +104,7 @@ class UavBaseController {
     hover_srv_server_ = nh_.advertiseService("/uav_ctrl/hover", &UavBaseController::onHoverSrv, this);
 
     resume_srv_server_ = nh_.advertiseService("/uav_ctrl/resume", &UavBaseController::onResumeSrv, this);
+    localization_pub_ = nh_.advertise<std_msgs::String>("/uav_ctrl/localization_status", 1);
     ready_pub_ = nh_.advertise<std_msgs::Bool>("/uav_ctrl/ready", 10);
     arrived_pub_ = nh_.advertise<std_msgs::Bool>("/uav_ctrl/arrived", 10);
     reached_stamp_pub_ = nh_.advertise<std_msgs::Time>("/uav_ctrl/reached_stamp", 10);
@@ -126,7 +129,7 @@ class UavBaseController {
           finish(State::LINK_LOST);
         else if (waiting())
           transition(State::WAIT_FCU);
-        pose_ = odom_ = state_ = speed_ = Sample{};
+        pose_ = odom_ = forwarded_ = state_ = speed_ = Sample{};
         last_cmd_stamp_ = ros::Time();
       }
       const double elapsed = (now - prev).toSec();
@@ -166,6 +169,7 @@ class UavBaseController {
 
     pnh_.param("pose_timeout", pose_timeout_, 0.5);
     pnh_.param<std::string>("ext_odom_topic", ext_odom_topic_, "/Odometry");
+    pnh_.param<std::string>("bridge_odom_topic", bridge_odom_topic_, "/mavros/odometry/out");
     pnh_.param("ext_odom_timeout", ext_odom_timeout_, 0.5);
 
     pnh_.param("geofence/enable", geofence_.enable, true);
@@ -218,7 +222,8 @@ class UavBaseController {
                          ff_scale_, braking_distance_, geofence_.x_min, geofence_.x_max, geofence_.y_min,
                          geofence_.y_max, geofence_.z_min, geofence_.z_max})
       if (!std::isfinite(value)) throw std::invalid_argument("Non-finite control setting");
-    if ((ext_odom_enabled_ && ext_odom_topic_.empty()) ||
+    if ((ext_odom_enabled_ && (ext_odom_topic_.empty() || bridge_odom_topic_.empty() ||
+                               nh_.resolveName(ext_odom_topic_) == nh_.resolveName(bridge_odom_topic_))) ||
         !(state_timeout_ > 0 && skew_ >= 0 && pose_cmd_timeout_ > 0 && heartbeat_timeout_ >= 0 &&
           settle_speed_ > 0 && ff_scale_ >= 0 && ff_scale_ <= 1 && braking_distance_ > 0 &&
           geofence_.x_min < geofence_.x_max && geofence_.y_min < geofence_.y_max &&
@@ -250,8 +255,16 @@ class UavBaseController {
   bool ownsControl() const { return connected() && fcu_state_.armed && fcu_state_.mode == "OFFBOARD"; }
   bool isMavrosPoseFresh() const { return pose_.remaining(pose_timeout_) > 0; }
   double localizationTime() const {
-    return std::min(pose_.remaining(pose_timeout_),
-                    ext_odom_enabled_ ? odom_.remaining(ext_odom_timeout_) : pose_timeout_);
+    double time = pose_.remaining(pose_timeout_);
+    if (!ext_odom_enabled_) return time;
+    return std::min({time, odom_.remaining(ext_odom_timeout_), forwarded_.remaining(ext_odom_timeout_)});
+  }
+  const char* localizationStatus() const {
+    if (!isMavrosPoseFresh()) return "POSE_STALE";
+    if (!ext_odom_enabled_) return "POSE_ONLY";
+    if (odom_.remaining(ext_odom_timeout_) <= 0) return "SOURCE_STALE";
+    if (forwarded_.remaining(ext_odom_timeout_) <= 0) return "BRIDGE_STALE";
+    return "OK";
   }
   bool withinFence() const {
     const auto& p = cur_pose_.pose.position;
@@ -316,6 +329,16 @@ class UavBaseController {
         !isPoseFinite(msg->pose.pose) || isQuatZero(msg->pose.pose.orientation) ||
         !odom_.accept(msg->header.stamp, ext_odom_timeout_, skew_))
       ROS_WARN_THROTTLE(2, "[uav_ctrl] Invalid / delayed external odometry (expected camera_init -> body)");
+  }
+  void forwardedCb(const nav_msgs::Odometry::ConstPtr& msg) {
+    // The bridge preserves the acquisition stamp. Do not refresh on its status heartbeat.
+    const auto& cov = msg->pose.covariance;
+    for (size_t i = 0; i < cov.size(); ++i)
+      if (!std::isfinite(cov[i]) || (i % 7 == 0 && cov[i] < 0)) return;
+    if (msg->header.frame_id != "odom" || msg->child_frame_id != "base_link" ||
+        !isPoseFinite(msg->pose.pose) || isQuatZero(msg->pose.pose.orientation) ||
+        !forwarded_.accept(msg->header.stamp, ext_odom_timeout_, skew_))
+      ROS_WARN_THROTTLE(2, "[uav_ctrl] Invalid / delayed bridge output (expected odom -> base_link)");
   }
   void velocityCb(const geometry_msgs::TwistStamped::ConstPtr& msg) {
     if (!isTwistFinite(msg->twist) || !speed_.accept(msg->header.stamp, pose_timeout_, skew_)) return;
@@ -517,6 +540,8 @@ class UavBaseController {
     receipt(cancelled_pub_, cancelled_stamp_);
     receipt(rejected_stamp_pub_, last_rejected_stamp_);
     std_msgs::String status;
+    status.data = localizationStatus();
+    localization_pub_.publish(status);
     status.data = stateName(fsm_);
     state_pub_.publish(status);
   }
@@ -670,7 +695,7 @@ class UavBaseController {
 
   ros::Subscriber state_sub_;
   ros::Subscriber pose_sub_;
-  ros::Subscriber ext_odom_sub_;
+  ros::Subscriber ext_odom_sub_, forwarded_sub_;
   ros::Publisher setpoint_pub_;
   ros::ServiceClient param_srv_;
 
@@ -678,7 +703,7 @@ class UavBaseController {
   ros::Subscriber cmd_vel_sub_;
   ros::ServiceServer land_srv_server_;
   ros::ServiceServer hover_srv_server_, resume_srv_server_;
-  ros::Publisher ready_pub_;
+  ros::Publisher ready_pub_, localization_pub_;
   ros::Publisher arrived_pub_;
   ros::Publisher reached_stamp_pub_;
   ros::Publisher rejected_stamp_pub_;
@@ -704,7 +729,7 @@ class UavBaseController {
   bool relative_yaw_ = false;
   bool lock_takeoff_yaw_ = true;
   double pose_timeout_ = 0.5;
-  std::string ext_odom_topic_ = "/Odometry";
+  std::string ext_odom_topic_, bridge_odom_topic_;
   double ext_odom_timeout_ = 0.5;
   bool ext_odom_enabled_ = false;
   Geofence geofence_;
@@ -715,7 +740,7 @@ class UavBaseController {
   double state_timeout_, skew_, pose_cmd_timeout_, heartbeat_timeout_, settle_speed_, ff_scale_,
       braking_distance_;
   State fsm_ = State::WAIT_FCU;
-  Sample state_, pose_, odom_, speed_, vel_cmd_;
+  Sample state_, pose_, odom_, forwarded_, speed_, vel_cmd_;
   mavros_msgs::State fcu_state_;
   geometry_msgs::PoseStamped cur_pose_;
   double actual_speed_ = 0;

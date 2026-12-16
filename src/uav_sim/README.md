@@ -17,4 +17,6 @@ rostopic echo /uav_ctrl/state
 
 Gazebo Classic 的窗口进程和启动它的包装脚本可能分别退出。脚本给 roslaunch 留出 4 秒处理 SIGINT、2 秒处理 SIGTERM，随后检查携带本次启动标记的残留节点。如果窗口卡住，等脚本打印日志路径后再重启。排查时查看 `logs/sim_*.log` 和对应 ROS 日志中的 `gazebo_gui`、`SIGTERM`、`SIGKILL` 记录。直接强制终止启动脚本本身会跳过退出清理。
 
+使用独立赛事任务时运行 `bash start_sim.sh --headless`，只启动环境和控制器，不自动解锁。需要仿真自动切换与解锁时附加 `--auto-start`。任务进程退出后平台继续运行，按 Ctrl+C 清理。
+
 仅需要环境时，可在已配置的仿真 ROS 图中使用 `roslaunch uav_sim sim.launch gui:=false interactive:=false`，该 launch 不会启动控制器和任务。它提供 MAVROS 与 `map → base_link`，未模拟实机的雷达、点云、相机或 FAST-LIO 参考系。

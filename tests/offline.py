@@ -117,7 +117,8 @@ def bridge():
     pub = rospy.Publisher("/Odometry", Odometry, queue_size=20)
 
     def sample():
-        msg = Odometry()
+        msg = Odometry(child_frame_id="body")
+        msg.header.frame_id = "camera_init"
         msg.header.stamp = rospy.Time.now()
         msg.pose.pose.orientation.w = 2
         return msg
@@ -129,6 +130,9 @@ def bridge():
         wait_for(lambda: out and states and states[-1] == 4, "valid odometry")
         assert out[0].pose.pose.orientation.w == 1 and math.isnan(out[0].twist.twist.linear.x)
         pub.publish(valid)
+        wrong_frame = sample()
+        wrong_frame.header.frame_id = "unexpected"
+        pub.publish(wrong_frame)
         for stamp in (rospy.Time(), rospy.Time.now()-rospy.Duration(2),
                       rospy.Time.now()+rospy.Duration(2)):
             bad = sample()

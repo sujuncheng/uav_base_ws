@@ -4,6 +4,7 @@ project(uav_demo)
 add_compile_options(-std=c++14)
 
 find_package(catkin REQUIRED COMPONENTS
+  uav_client
   roscpp
   xmlrpcpp
   rospy

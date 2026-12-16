@@ -2,6 +2,7 @@
   <arg name="config_file" default="$(find uav_ctrl)/config/uav_ctrl.yaml"/>
   <arg name="if_physical" default="config"/>
   <arg name="ext_odom_topic" default="config"/>
+  <arg name="bridge_odom_topic" default="config"/>
   <arg name="use_ext_odom" default="config"/>
   <arg name="goal_heartbeat_timeout" default="config"/>
   <!-- 自动启动必须显式传入，且只在仿真时钟下生效 -->
@@ -11,6 +12,7 @@
     <param name="sim_auto_start" value="$(arg sim_auto_start)" type="bool"/>
     <param unless="$(eval arg('if_physical') == 'config')" name="if_physical" value="$(arg if_physical)" type="bool"/>
     <param unless="$(eval arg('ext_odom_topic') == 'config')" name="ext_odom_topic" value="$(arg ext_odom_topic)" type="str"/>
+    <param unless="$(eval arg('bridge_odom_topic') == 'config')" name="bridge_odom_topic" value="$(arg bridge_odom_topic)" type="str"/>
     <param unless="$(eval arg('use_ext_odom') == 'config')" name="use_ext_odom" value="$(arg use_ext_odom)" type="bool"/>
     <param unless="$(eval arg('goal_heartbeat_timeout') == 'config')" name="goal_heartbeat_timeout" value="$(arg goal_heartbeat_timeout)" type="double"/>
   </node>

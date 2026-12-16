@@ -44,9 +44,10 @@ stamp_tolerance: 0.1
 pose_cmd_timeout: 1.0
 goal_heartbeat_timeout: 1.0
 use_ext_odom: true
-# 双重定位看门狗
+# 同时检查 MAVROS 本地位姿、原始里程计、实际桥接输出
 pose_timeout: 0.5          # /mavros/local_position/pose 超时阈值 (s)
 ext_odom_topic: "/Odometry" # 外部 SLAM 看门狗，仅实机且 use_ext_odom 时启用
+bridge_odom_topic: "/mavros/odometry/out"
 ext_odom_timeout: 0.5
 
 # 电子围栏（拒收越界目标点；飞行中越界立刻原地急停刹车并切降落）

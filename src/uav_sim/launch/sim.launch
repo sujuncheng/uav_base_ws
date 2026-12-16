@@ -49,7 +49,7 @@
     <arg name="respawn_gazebo" value="$(arg respawn_gazebo)"/>
   </include>
 
-  <!-- MAVROS (same topic/TF convention as real livox_ws) -->
+  <!-- MAVROS (same topic/TF convention as the physical platform) -->
   <include file="$(find mavros)/launch/px4.launch">
     <arg name="gcs_url" value="$(arg gcs_url)"/>
     <arg name="fcu_url" value="$(arg fcu_url)"/>

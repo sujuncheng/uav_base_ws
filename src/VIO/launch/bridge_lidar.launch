@@ -8,10 +8,11 @@
 
   <env name="ROSCONSOLE_CONFIG_FILE" value="$(find px4_realsense_bridge)/resource/custom_rosconsole.conf"/>
 
+  <arg name="required" default="true"/>
   <arg name="input_topic" default="/Odometry"/>
 
   <!-- FAST-LIO to MAVROS odometry bridge node -->
-  <node name="px4_realsense_bridge_node" pkg="px4_realsense_bridge" type="px4_realsense_bridge_node" output="screen" required="true">
+  <node name="px4_realsense_bridge_node" pkg="px4_realsense_bridge" type="px4_realsense_bridge_node" output="screen" required="$(arg required)">
     <param name="input_topic" value="$(arg input_topic)"/>
   </node>
 </launch>

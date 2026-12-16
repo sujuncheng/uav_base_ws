@@ -2,12 +2,14 @@
 
 本功能包（ROS 包名保持为 `px4_realsense_bridge` 以兼容现有 launch 与脚本引用）已从原 RealSense T265 桥接包重构并精简为 **PX4 飞控通信与 FAST-LIO 里程计桥接专用包**，移除了 RealSense 相机标定、SITL 仿真、局部规划 RViz 配置以及未使用的代码与依赖。
 
+统一平台通过 `uav_bringup/communication.launch` 和 `uav_bringup/localization.launch` 分开管理 MAVROS 与桥接。下方单包示例适合独立调试，勿与平台重复启动。
+
 ## 功能说明
 
 1. **启动 MAVROS 连接 PX4 飞控**：加载精简的 `px4_config.yaml` 与 `px4_pluginlists.yaml`，默认连接 `/dev/ttyACM0:921600`；
 2. **发布静态 TF 变换**：通过 `tf2_ros/static_transform_publisher` 发布 `map → odom` 与 `odom → camera_init` 静态变换；
 3. **桥接 FAST-LIO 里程计至 PX4**：
-   - 订阅 `input_topic`（默认 `/Odometry`）；
+   - 订阅 `input_topic`（默认 `/Odometry`），仅接受 `camera_init → body`，保持原始采样时间。
    - 将坐标系标识映射为 `odom` → `base_link`，并转发至 `/mavros/odometry/out`（供 PX4 EKF2 融合）；
    - 根据位置协方差连续评估定位置信度并向 `/mavros/companion_process/status` 发送伴随计算机心跳状态（超时 0.5 s 或出现异常值时上报故障）。
 

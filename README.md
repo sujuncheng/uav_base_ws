@@ -8,6 +8,8 @@
     src/FAST_LIO/              局部建图
     src/LiDAR_IMU_Init/        雷达与飞控 IMU 标定
     src/VIO/                   里程计桥接、MAVROS 配置
+    src/uav_bringup/           通信与定位的独立启动组
+    src/uav_client/            赛事任务客户端（C++ / Python）
     src/uav_ctrl/              控制权、目标执行和状态反馈
     src/uav_demo/              C++ / Python 五航点示例
     src/uav_sim/               PX4 SITL + Gazebo Classic
@@ -29,12 +31,20 @@
 source /opt/ros/noetic/setup.bash
 cd ~/uav_base_ws
 rosdep install --from-paths src --ignore-src -r -y
-catkin_make
+bash build.sh full
 source devel/setup.bash
-catkin_make run_tests_uav_ctrl
-catkin_test_results build/test_results
-bash tests/run_ros_tests.sh
+# 在独立测试环境执行
+bash tests/check_template.sh
+bash tests/run_offline.sh
 ```
+
+| 构建入口 | 包范围 | 适用场景 |
+|---|---|---|
+| `bash build.sh full` | 11 包，清除 Catkin 包白名单 | 机载部署、标定、完整回归 |
+| `bash build.sh sim` | core 加 `uav_sim`、`uav_cam`、`uav_servo` | 仿真和外设开发，免编译雷达和标定 |
+| `bash build.sh core` | `uav_ctrl`、`uav_client`、`uav_demo` | 上层任务接口开发 |
+
+后两种模式只需按所选包安装依赖。例如核心模式使用 `rosdep install --from-paths src/uav_ctrl src/uav_client src/uav_demo --ignore-src -r -y`。建议一个构建目录使用一种模式。Catkin 会缓存包白名单，切回完整构建请显式运行 `bash build.sh full`，精简构建不会删除旧产物。
 
 ROS 故障回归使用 Linux 用户、进程及网络命名空间，需提供 `unshare`、`ip`、`ss` 并允许无特权用户命名空间。每个场景独占回环网络，不连接设备。可用 `bash tests/run_ros_tests.sh authority hover_py` 选择场景。构建、安装和交付检查见 [测试说明](tests/README.md)。一键脚本使用本仓库的源码与 devel，部署到 install 时直接使用安装后的 launch。
 
@@ -48,9 +58,31 @@ catkin_make
 source devel/setup.bash --extend
 ```
 
+上层可直接依赖 [uav_client](src/uav_client/README.md)。如果自行实现控制协议，详见 [状态和回执说明](src/uav_ctrl/README.md)。
+
+## 平台和任务分开启动
+
+在工作空间根目录运行。**每次只选择一种启动方式**。实机入口不会自动解锁或发送航点。先核对机型、串口、雷达 IP、标定文件与坐标系。实机验证前请拆桨检查数据链路、模式与接管。
+
+| 场景 | 入口 | 说明 |
+|---|---|---|
+| 实机平台 | `bash start_physical.sh` | 启动 MAVROS、驱动、FAST-LIO、桥接、预检和控制器。等待上层任务 |
+| 仿真平台 | `bash start_sim.sh --headless` | 独立 Master，默认不自动切模式或解锁。仅 SITL 需要自动启动时加 `--auto-start` |
+| 仅建图定位 | `bash start_px4_LIO.sh` | 兼容原有入口，不启动控制器或任务 |
+| 联合标定 | `bash start_calibration.sh` | 独占设备，关闭里程计转发，详见[标定文档](docs/localization.md) |
+
+平台就绪后，在另一终端加载对应的 ROS 环境并启动赛事任务。仿真终端还要设 `export ROS_MASTER_URI=http://127.0.0.1:11321 ROS_IP=127.0.0.1`，不要让仿真任务连接实机 Master。实机使用同一实机 Master。独立示例入口为 `bash start_demo.sh --cpp` 或 `bash start_demo.sh --py /绝对路径/waypoints.yaml`，它们仅连接已有控制器。**示例包含水平移动和结束时的降落请求。** 任务完成后控制器为终态，下一轮需新会话。
+
+**实机退出与故障处理**
+
+- 任务退出不会关闭控制器。核实飞控已上锁且无需继续处置后，执行 `rosnode kill /uav_ctrl_node`，再在平台终端按 Ctrl+C。平台在检测到控制器或无法确认其状态时会保留通信。不要用强杀脚本代替正常退出。
+- 驱动、桥接、建图在运行阶段退出时，停止剩余定位进程并保持独立的 MAVROS 启动器。控制器根据实际数据时效和控制权处理。通信进程本身退出时无法依靠 ROS 确认后续飞控动作。启动预检失败时检查日志，看到控制器未确认启动时不要继续启动任务。
+- 同一工作空间的实机与仿真入口有互斥锁。单独调用 roslaunch 或在别的目录运行同一份代码不受这些锁保护。
+- 平台日志位于 `logs/`。控制器的 `/uav_ctrl/localization_status` 只反映 ROS 数据可用性，飞控实际接收和融合需要单独核实。
+
 ## 坐标约定
 
-- 默认命令使用 `map`。原点为启动定位时的无人机位置，轴沿当时的**前 X、左 Y、上 Z**。后续平移、转头或切入 OFFBOARD 均不改变该坐标系。Z 是相对定位原点的坐标，不能替代独立对地测距。
+- 默认命令使用 `map`。预期原点为启动定位时的位置，预期轴向为当时的前 X、左 Y、上 Z。静态 TF 不执行起始航向对准，实际原点和方向需在每次部署后验证。后续平移、转头或切入 OFFBOARD 均不改变该坐标系。Z 是相对定位原点的坐标，不能替代独立对地测距。
 - 底座负责保证 MAVROS 融合位姿与该约定一致。模板不重复广播 `map → odom → camera_init`，也不对控制坐标再次旋转。仅修改帧名不能补偿安装偏差。验证起始朝向以及已知位移后再使用。SITL 初始姿态改变时需单独核对世界轴。
 - `base_link` 是随当前机体变化的 FLU。传感器数据按采样时刻转换。FAST-LIO 的 `body` 和 MAVROS 的 `base_link` 有各自的估计来源。
 - 例如在 (4, 2, 0.6) 切入 OFFBOARD，默认目标 (1, 0, 1) 仍指向定位系 (1, 0, 1)。显式使用兼容模式 `takeoff` 时，按默认相对配置指向 (5, 2, 1)。
@@ -64,13 +96,13 @@ bash start_sim_demo.sh --headless --py  # Python，两个示例分开运行
 
 仿真脚本使用独立 Master `http://127.0.0.1:11321` 和 Gazebo 端口 11355。只有仿真入口显式申请自动切换和解锁。正常结束需控制器观察到 AUTO.LAND 和随后的上锁。进程退出码 0 表示任务确认成功。
 
-实机由另一终端启动 本仓的 `bash start_px4_LIO.sh`。确认该 ROS 图无第二个控制源，先在无桨条件下检查模式、定位时间、方向和手动接管。**默认示例包含五个航点，会执行水平移动。** 审核 [航点](src/uav_demo/config/waypoints.yaml) 和 [围栏](src/uav_ctrl/config/uav_ctrl.yaml) 后再选用实机入口。
+兼容旧流程时，先在另一终端运行 `bash start_px4_LIO.sh`，再运行下方控制器和任务组合脚本。**已运行 `start_physical.sh` 时请使用 `start_demo.sh`，不要再次启动控制器。** 确认该 ROS 图无第二个控制源，先在无桨条件下检查模式、定位时间、方向和手动接管。**默认示例包含五个航点，会执行水平移动。** 审核 [航点](src/uav_demo/config/waypoints.yaml) 和 [围栏](src/uav_ctrl/config/uav_ctrl.yaml) 后再选用实机入口。
 
 ```bash
 bash start_physical_demo.sh           # 或附加 --py
 ```
 
-- 实机只等待飞手解锁和切入 OFFBOARD。默认检查 state、融合位姿、局部速度和 `/Odometry`。`--skip-odom-check` 同时关闭外部里程计预检和运行时监测，只供明确不使用外部里程计的配置。不得用其绕开当前底座的定位故障。
+- 实机只等待飞手解锁和切入 OFFBOARD。默认检查 state、融合位姿、局部速度、`/Odometry` 和 `/mavros/odometry/out`。`--skip-odom-check` 同时关闭外部里程计预检和运行时监测，只供明确不使用外部里程计的配置。不得用其绕开当前底座的定位故障。
 - 实机控制器在独立会话中运行，日志在 `logs/`。任务退出、超时、Ctrl+C 均不等于降落或停机。任务心跳丢失后，定位健康且仍有控制权时取消旧目标并保持当前位置。定位异常、链路失效和接管分开处置，详见 [控制器状态表](src/uav_ctrl/README.md)。
 - 经核实飞控已上锁且无需继续处置后，可用 `rosnode kill /uav_ctrl_node` 停止该会话。控制器处于终态时不会再次自动起飞。下一轮使用新会话。赛事系统可以独立管理控制器和任务节点，不必调用这两个示例脚本。
 

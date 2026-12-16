@@ -1,12 +1,58 @@
 #!/usr/bin/env bash
 # 两种启动入口均由 rosrun 直接返回任务节点的退出码。
-run_waypoints() {
+run_waypoints() (
+    mkdir -p logs || exit 1
+    exec 7>logs/mission.lock || exit 1
+    flock -n 7 || { echo "[ERROR] 已有任务脚本运行"; exit 1; }
+    local nodes
+    nodes="$(timeout 4 rosnode list)" || exit 1
+    if grep -qx '/waypoint_demo' <<<"$nodes"; then
+        echo "[ERROR] 已有航点任务，拒绝替换其参数"
+        exit 1
+    fi
     local program=waypoint_demo_cpp
     if [[ "$1" == "waypoint_py.launch" ]]; then program=waypoint_demo.py; fi
-    rosparam load "$SCRIPT_DIR/src/uav_demo/config/waypoints.yaml" /waypoint_demo || return 1
-    rosrun uav_demo "$program" __name:=waypoint_demo
-}
+    local config="${2:-$SCRIPT_DIR/src/uav_demo/config/waypoints.yaml}"
+    python3 "$SCRIPT_DIR/scripts/load_mission.py" "$config" || return 1
+    exec rosrun uav_demo "$program" __name:=waypoint_demo
+)
 
 check_inputs() {
     timeout "$1" python3 "$SCRIPT_DIR/scripts/check_inputs.py" "$2" "$SCRIPT_DIR/src/uav_ctrl/config/uav_ctrl.yaml"
 }
+
+# Shared controller startup. Keep the lock across the check and ROS registration.
+start_controller() (
+    local nodes CTRL_LOG CTRL_PID
+    local PROFILE="$1" ODOM_OVERRIDE="$2"
+    mkdir -p logs || exit 1
+    exec 8>logs/controller.lock || exit 1
+    flock -n 8 || { echo "[ERROR] 另一控制器已启动或启动中"; exit 1; }
+    nodes="$(timeout 5 rosnode list)" || { echo "[ERROR] 无法连接实机 ROS Master"; exit 1; }
+    if grep -Eq '^/(uav_ctrl_node|waypoint_demo)$' <<<"$nodes" || pgrep -x uav_ctrl_node >/dev/null; then
+        echo "[ERROR] 已有控制器或任务，拒绝重复启动。请确认现有任务及飞控状态。"
+        exit 1
+    fi
+    if [[ "$ODOM_OVERRIDE" == false ]]; then
+        echo "[WARN] 本次明确关闭外部里程计预检和看门狗"
+    fi
+    check_inputs 12 "$PROFILE" || exit 1
+    CTRL_LOG="$SCRIPT_DIR/logs/physical_ctrl_$(date +%Y%m%d_%H%M%S)_${BASHPID}.log"
+    # 独立会话，不让前台任务的信号或父 shell 退出中断飞行处置。
+    setsid roslaunch --wait uav_ctrl ctrl.launch if_physical:=true use_ext_odom:="$ODOM_OVERRIDE" \
+        goal_heartbeat_timeout:=1.0 9>&- </dev/null >"$CTRL_LOG" 2>&1 &
+    CTRL_PID=$!
+    echo "[INFO] 独立控制器 roslaunch PID=$CTRL_PID，日志 $CTRL_LOG"
+    echo "[INFO] 任务退出不终止控制器。确认飞控上锁且无需继续处置后，用 rosnode kill /uav_ctrl_node 停止。"
+    for _ in $(seq 1 20); do
+        if ! kill -0 "$CTRL_PID" 2>/dev/null; then
+            tail -n 20 "$CTRL_LOG"; exit 1
+        fi
+        if timeout 2 rosnode ping -c 1 /uav_ctrl_node >/dev/null 2>&1; then
+            exit 0
+        fi
+        sleep 0.2
+    done
+    echo "[ERROR] 控制器未就绪，请检查 $CTRL_LOG"
+    exit 1
+)
