@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
-"""极简上层任务模板（Python 版，零 MAVROS 样板、零竞态、防越界/卡死死锁）.
-
-通过标准 ROS 话题对接底层 uav_ctrl 节点，业务开发只需专注航点、识别与投放：
-  订阅: /uav_ctrl/ready (Bool), /uav_ctrl/reached_stamp (Time),
-        /uav_ctrl/rejected_stamp (Time), /uav_ctrl/state (String)
-  发布: /uav_ctrl/cmd_pose (PoseStamped)  [视觉伺服可发 /uav_ctrl/cmd_vel]
-  服务: /uav_ctrl/land (Trigger)          [舵机投放可发 /arduino_ros]
-"""
-
+"""与 C++ 示例使用相同的目标、心跳、取消及终态协议。"""
+import time
 import math
 import sys
 import rospy
@@ -30,7 +23,7 @@ def _parse_waypoints(raw_list):
         raise ValueError("Parameter ~waypoints is missing, not a list, or empty.")
     parsed = []
     for idx, wp in enumerate(raw_list):
-        if not isinstance(wp, (list, tuple)) or len(wp) < 3:
+        if not isinstance(wp, (list, tuple)) or len(wp) not in (3, 4):
             raise ValueError("Invalid waypoint at index %d: expected [x, y, z] or [x, y, z, yaw_deg]." % idx)
         try:
             x = _to_finite_float(wp[0])
@@ -51,29 +44,40 @@ class WaypointMission:
         self.ctrl_state = ""
         self._prev_stamp = rospy.Time(0)
 
-        self.frame_id = str(rospy.get_param("~frame_id", "takeoff"))
-        self.waypoint_timeout = float(rospy.get_param("~waypoint_timeout", 45.0))
-        self.abort_on_interrupt = bool(rospy.get_param("~abort_on_interrupt", True))
-        self.raw_waypoints = rospy.get_param("~waypoints", [])
-
-        rospy.Subscriber("/uav_ctrl/ready", Bool, self._ready_cb, queue_size=10)
-        rospy.Subscriber("/uav_ctrl/reached_stamp", Time, self._reached_cb, queue_size=10)
-        rospy.Subscriber("/uav_ctrl/rejected_stamp", Time, self._rejected_cb, queue_size=10)
-        rospy.Subscriber("/uav_ctrl/state", String, self._state_cb, queue_size=10)
-        self.pose_pub = rospy.Publisher("/uav_ctrl/cmd_pose", PoseStamped, queue_size=10)
+        self.frame_id = rospy.get_param("~frame_id", "map")
+        self.waypoint_timeout = _to_finite_float(rospy.get_param("~waypoint_timeout", 45.0))
+        self.startup_timeout = _to_finite_float(rospy.get_param("~startup_timeout", 90.0))
+        self.landing_timeout = _to_finite_float(rospy.get_param("~landing_timeout", 60.0))
+        if self.frame_id not in ("map", "takeoff") or min(
+                self.waypoint_timeout, self.startup_timeout, self.landing_timeout) <= 0:
+            raise ValueError("Invalid frame or timeout")
+        self.waypoints = _parse_waypoints(rospy.get_param("~waypoints", []))
+        self.status_time = self.ready_time = 0.0
+        self.accepted_stamp = self.cancelled_stamp = rospy.Time(0)
+        self.receipts = [
+            rospy.Subscriber("/uav_ctrl/" + field, Time,
+                             lambda msg, attr=field: setattr(self, attr, msg.data), queue_size=10)
+            for field in ("accepted_stamp", "reached_stamp", "rejected_stamp", "cancelled_stamp")
+        ]
+        self.ready_sub = rospy.Subscriber("/uav_ctrl/ready", Bool, self._ready_cb, queue_size=1)
+        self.state_sub = rospy.Subscriber("/uav_ctrl/state", String, self._state_cb, queue_size=1)
+        self.pose_pub = rospy.Publisher("/uav_ctrl/cmd_pose", PoseStamped, queue_size=1)
+        self.heartbeat = rospy.Publisher("/uav_ctrl/goal_heartbeat", Time, queue_size=1)
         self.land_srv = rospy.ServiceProxy("/uav_ctrl/land", Trigger)
 
     def _ready_cb(self, msg):
         self.ready = msg.data
-
-    def _reached_cb(self, msg):
-        self.reached_stamp = msg.data
-
-    def _rejected_cb(self, msg):
-        self.rejected_stamp = msg.data
+        self.ready_time = time.monotonic()
 
     def _state_cb(self, msg):
         self.ctrl_state = msg.data
+        self.status_time = time.monotonic()
+
+    def fresh(self):
+        return time.monotonic() - min(self.status_time, self.ready_time) < 1
+
+    def failed(self):
+        return self.ctrl_state in ("RELEASED", "DISARMED", "LAND_FAILED", "LINK_LOST")
 
     def _next_unique_stamp(self):
         stamp = rospy.Time.now()
@@ -82,7 +86,7 @@ class WaypointMission:
         self._prev_stamp = stamp
         return stamp
 
-    def _send_waypoint(self, wp):
+    def _make_waypoint(self, wp):
         x, y, z, yaw_deg = wp
         stamp = self._next_unique_stamp()
         msg = PoseStamped()
@@ -96,106 +100,80 @@ class WaypointMission:
             msg.pose.orientation.z = math.sin(half)
             msg.pose.orientation.w = math.cos(half)
         # 未指定 yaw 时四元数保持全 0，由 uav_ctrl 自动锁定起飞航向
-        self.pose_pub.publish(msg)
-        return stamp
+        return msg
 
     def run(self):
-        if self.frame_id not in ("", "takeoff", "map"):
-            rospy.logerr("[mission] Invalid ~frame_id='%s' (allowed: '', 'takeoff', 'map').", self.frame_id)
-            return False
-
-        try:
-            waypoints = _parse_waypoints(self.raw_waypoints)
-        except ValueError as exc:
-            rospy.logerr("[mission] %s", str(exc))
-            return False
-
-        rate = rospy.Rate(10.0)
-
-        # 1. 等待底层 uav_ctrl 进入 OFFBOARD 就绪状态且订阅已连接
-        rospy.loginfo(
-            "[mission] Loaded %d waypoints (frame='%s', timeout=%.1fs, abort_on_interrupt=%s). Waiting for /uav_ctrl/ready...",
-            len(waypoints),
-            self.frame_id,
-            self.waypoint_timeout,
-            self.abort_on_interrupt,
-        )
-        while not rospy.is_shutdown() and (not self.ready or self.pose_pub.get_num_connections() == 0):
-            rate.sleep()
-
-        # 2. 依次执行所有航点（零 sleep、时间戳回执防竞态、超时与中断保护防死锁）
-        mission_aborted = False
-        for idx, wp in enumerate(waypoints):
-            if rospy.is_shutdown() or mission_aborted:
+        deadline = time.monotonic() + self.startup_timeout
+        while not rospy.is_shutdown():
+            if self.failed() or self.ctrl_state == "LANDED" or time.monotonic() > deadline:
+                rospy.logerr("[mission] Controller unavailable (%s)", self.ctrl_state)
+                return False
+            if (self.fresh() and self.ready and self.ctrl_state == "HOVER"
+                    and self.pose_pub.get_num_connections() and self.heartbeat.get_num_connections()
+                    and all(sub.get_num_connections() for sub in self.receipts)):
                 break
-            rospy.loginfo("[mission] Waypoint %d/%d -> (%.2f, %.2f, %.2f)", idx + 1, len(waypoints), wp[0], wp[1], wp[2])
-            cmd_stamp = self._send_waypoint(wp)
-            wp_start_time = rospy.Time.now()
-            last_send_time = wp_start_time
-            was_paused = False
+            time.sleep(0.1)
 
+        timed_out = False
+        for idx, wp in enumerate(self.waypoints):
+            if (rospy.is_shutdown() or not self.fresh() or not self.ready or
+                    (idx and (self.ctrl_state != "POSE_CTRL" or self.cancelled_stamp == self._prev_stamp))):
+                return False
+            message = self._make_waypoint(wp)
+            stamp = message.header.stamp
+            retries = 0
+            self.pose_pub.publish(message)
+            sent = time.monotonic()
+            rospy.loginfo("[mission] Waypoint %d/%d", idx + 1, len(self.waypoints))
             while not rospy.is_shutdown():
-                if self.reached_stamp == cmd_stamp:
-                    rospy.loginfo("[mission] Reached waypoint %d/%d.", idx + 1, len(waypoints))
+                if (not self.fresh() or not self.ready or self.ctrl_state == "VEL_CTRL"
+                        or stamp in (self.cancelled_stamp, self.rejected_stamp)):
+                    rospy.logerr("[mission] Goal cancelled, rejected or interrupted (%s)", self.ctrl_state)
+                    return False
+                self.heartbeat.publish(Time(data=stamp))
+                if self.accepted_stamp != stamp:
+                    elapsed = time.monotonic() - sent
+                    if (retries < 2 and (retries + 1) * 0.3 <= elapsed < min(0.9, self.waypoint_timeout)
+                            and self.ctrl_state == "HOVER"):
+                        retries += 1
+                        self.pose_pub.publish(message)
+                    if elapsed > 2:
+                        rospy.logerr("[mission] No goal acceptance")
+                        return False
+                elif self.reached_stamp == stamp and self.ctrl_state == "POSE_CTRL":
+                    rospy.loginfo("[mission] Reached waypoint %d/%d", idx + 1, len(self.waypoints))
                     break
-                if self.rejected_stamp == cmd_stamp:
-                    rospy.logerr(
-                        "[mission] Waypoint %d/%d REJECTED by uav_ctrl (outside geofence or invalid)! Aborting mission.",
-                        idx + 1,
-                        len(waypoints),
-                    )
-                    mission_aborted = True
+                if time.monotonic() - sent > self.waypoint_timeout:
+                    rospy.logerr("[mission] Waypoint timeout")
+                    if self.accepted_stamp != stamp:
+                        return False
+                    timed_out = True
                     break
-                if self.waypoint_timeout > 0.0 and (rospy.Time.now() - wp_start_time).to_sec() > self.waypoint_timeout:
-                    rospy.logerr(
-                        "[mission] Waypoint %d/%d TIMED OUT (> %.1f s)! Aborting mission.",
-                        idx + 1,
-                        len(waypoints),
-                        self.waypoint_timeout,
-                    )
-                    mission_aborted = True
-                    break
-
-                if not self.ready:
-                    if self.abort_on_interrupt:
-                        rospy.logwarn(
-                            "[mission] uav_ctrl interrupted (%s). Aborting mission (will not auto-resume).",
-                            self.ctrl_state,
-                        )
-                        mission_aborted = True
-                        break
-                    was_paused = True
-                    rospy.logwarn_throttle(2.0, "[mission] uav_ctrl paused (%s), waiting to resume...", self.ctrl_state)
-                elif was_paused or (self.ctrl_state == "HOVER" and (rospy.Time.now() - last_send_time).to_sec() > 1.0):
-                    was_paused = False
-                    rospy.loginfo("[mission] Resending waypoint %d/%d.", idx + 1, len(waypoints))
-                    cmd_stamp = self._send_waypoint(wp)
-                    wp_start_time = rospy.Time.now()
-                    last_send_time = wp_start_time
-                rate.sleep()
-
-        # 3. 航点完成或遇越界/超时中止，请求底层安全降落并等待降落/让权完成
-        if not rospy.is_shutdown() and self.ready:
-            rospy.loginfo("[mission] %s Calling /uav_ctrl/land...", "Mission aborted." if mission_aborted else "Mission complete.")
-            try:
-                rospy.wait_for_service("/uav_ctrl/land", timeout=2.0)
-                res = self.land_srv()
-                rospy.loginfo("[mission] %s Waiting for landing to finish...", res.message)
-                rospy.sleep(0.5)
-                while not rospy.is_shutdown() and self.ctrl_state in ("LANDING", "FAILSAFE"):
-                    rate.sleep()
-            except (rospy.ServiceException, rospy.ROSException) as exc:
-                rospy.logwarn("[mission] Failed to call /uav_ctrl/land: %s", str(exc))
-
-        return not mission_aborted
-
-
-def main():
-    rospy.init_node("waypoint_demo_py")
-    ok = WaypointMission().run()
-    if not ok:
-        sys.exit(1)
+                time.sleep(0.1)
+            if timed_out:
+                break
+        if rospy.is_shutdown():
+            return False
+        rospy.wait_for_service("/uav_ctrl/land", timeout=2)
+        if (not self.fresh() or not self.ready or self.ctrl_state != "POSE_CTRL"
+                or self.cancelled_stamp == self._prev_stamp or not self.land_srv().success):
+            rospy.logerr("[mission] Landing not accepted")
+            return False
+        deadline = time.monotonic() + self.landing_timeout
+        while not rospy.is_shutdown() and time.monotonic() < deadline:
+            if not self.fresh() or self.failed():
+                break
+            if self.ctrl_state == "LANDED":
+                return not timed_out
+            time.sleep(0.1)
+        rospy.logerr("[mission] Landing unconfirmed (%s)", self.ctrl_state)
+        return False
 
 
 if __name__ == "__main__":
-    main()
+    rospy.init_node("waypoint_demo_py")
+    try:
+        sys.exit(0 if WaypointMission().run() else 1)
+    except (ValueError, rospy.ServiceException, rospy.ROSException) as exc:
+        rospy.logerr("[mission] %s", exc)
+        sys.exit(1)

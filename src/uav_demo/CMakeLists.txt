@@ -5,6 +5,7 @@ add_compile_options(-std=c++14)
 
 find_package(catkin REQUIRED COMPONENTS
   roscpp
+  xmlrpcpp
   rospy
   std_msgs
   std_srvs

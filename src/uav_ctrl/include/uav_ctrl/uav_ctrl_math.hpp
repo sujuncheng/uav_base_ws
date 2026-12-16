@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 
 #include <geometry_msgs/Pose.h>
 #include <geometry_msgs/Quaternion.h>
@@ -65,6 +66,18 @@ inline bool isValidPoseFrameId(const std::string& frame_id) {
 
 inline bool isValidVelFrameId(const std::string& frame_id) {
   return frame_id.empty() || frame_id == "map" || frame_id == "base_link" || frame_id == "body";
+}
+
+// Limit the horizontal vector without changing its direction.
+inline std::pair<double, double> limitHorizontal(double x, double y, double limit) {
+  const double norm = std::hypot(x, y);
+  const double scale = norm > limit ? limit / norm : 1.0;
+  return {x * scale, y * scale};
+}
+
+inline double brakingScale(double dx, double dy, double dz, double distance) {
+  const double remaining = std::hypot(std::hypot(dx, dy), dz);
+  return clampVal(remaining / distance, 0.08, 1.0);
 }
 
 struct Geofence {

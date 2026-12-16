@@ -2,7 +2,18 @@
 <launch>
   <arg name="device_id" default="0"/>
   <arg name="image_topic" default="/usb_cam/image_raw"/>
-  <arg name="frame_id" default="camera_link"/>
+  <arg name="frame_id" default="camera_optical_frame"/>
+  <arg name="info_topic" default="/usb_cam/camera_info"/>
+  <arg name="calibration_file" default=""/>
+  <arg name="camera_link" default="camera_link"/>
+  <!-- 仅在提供已测量的 x y z qx qy qz qw 后发布两段 TF -->
+  <arg name="mount_xyz_q" default=""/>
+  <group if="$(eval arg('mount_xyz_q') != '')">
+    <node pkg="tf2_ros" type="static_transform_publisher" name="camera_mount_tf"
+          args="$(arg mount_xyz_q) base_link $(arg camera_link)"/>
+    <node pkg="tf2_ros" type="static_transform_publisher" name="camera_optical_tf"
+          args="0 0 0 -0.5 0.5 -0.5 0.5 $(arg camera_link) $(arg frame_id)"/>
+  </group>
   <arg name="width" default="640"/>
   <arg name="height" default="480"/>
   <arg name="fps" default="30"/>
@@ -11,6 +22,8 @@
     <param name="device_id" value="$(arg device_id)"/>
     <param name="image_topic" value="$(arg image_topic)"/>
     <param name="frame_id" value="$(arg frame_id)"/>
+    <param name="info_topic" value="$(arg info_topic)"/>
+    <param name="calibration_file" value="$(arg calibration_file)" type="str"/>
     <param name="width" value="$(arg width)"/>
     <param name="height" value="$(arg height)"/>
     <param name="fps" value="$(arg fps)"/>

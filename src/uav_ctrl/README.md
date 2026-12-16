@@ -1,49 +1,57 @@
-# uav_ctrl（独立可插拔飞控安全执行底座）
+# uav_ctrl · 独立飞行执行节点
 
-本功能包将所有底层 PX4 飞控安全与执行逻辑独立为一个**可选工具节点**，**100% 使用 ROS 标准内置消息（零自定义 `.msg`、零 C++ 库链接依赖）**。上层业务节点（无论 C++ 还是 Python）只需通过标准话题发送目标位姿或速度指令即可安全飞行；如不需要本层，直接不启动本节点即可直连 `/mavros/*`。
+在 ROS 主线程处理状态转移及目标，每个周期发送设定点（默认 20 Hz）。后台 [MavrosWorker](src/mavros_worker.hpp) 串行执行切模式、解锁和降落 RPC。切换会话、接管或授权过期会撤销排队请求，服务回退前再次检查授权。已经发出的 RPC 无法撤回。可选 PX4 速度参数写入默认关闭，仅在预热前、未解锁且非 OFFBOARD 时执行。
 
-## 内置安全与控制能力
-
-- **非阻塞有限状态机与异步服务**：`WAIT_FCU → PRE_OFFBOARD → WAIT_OFFBOARD → HOVER / POSE_CTRL / VEL_CTRL → LANDING`（含 `FAILSAFE`）；所有 MAVROS 降落/切模式/解锁服务均在独立后台线程异步执行，避免阻塞 20 Hz 控制环；主循环采用实测 `dt` 并带超时告警。
-- **平滑位置控制**：水平/垂直速度协同限速（`cruise_speed_xy` / `cruise_speed_z`）、Carrot 领先距离平滑线性衰减、最短角 Yaw 平滑转向、带 `1.5×` 滞回的到点悬停判定。
-- **视觉伺服速度接口**：`/uav_ctrl/cmd_vel` 同时支持机体系 FLU（`base_link`/`body`）与世界系 ENU（`""`/`map`），严格白名单校验、带速度限幅与超时自动刹停悬停（`vel_cmd_timeout`）。
-- **实机级安全护栏**：`NaN`/`Inf` 过滤、`frame_id` 白名单拒收、双重定位看门狗（MAVROS Pose + 实机外部 SLAM `/Odometry`）+ `header.stamp` 冻结检测、电子围栏（拒收越界点 + 越界原地急停）、降落期防断流且飞手接管立刻让权。
-
-## 标准对外接口（零自定义 `.msg`）
-
-| 话题 / 服务 | 类型 | 方向 | 说明 |
-| :--- | :--- | :---: | :--- |
-| `/uav_ctrl/cmd_pose` | `geometry_msgs/PoseStamped` | 订阅 | 发送目标点 `(x, y, z)` 及可选偏航四元数（`frame_id` 白名单 `""`/`"takeoff"`/`"map"`；四元数全 0 保持航向；需握手回执须填唯一非零 `stamp`） |
-| `/uav_ctrl/cmd_vel` | `geometry_msgs/TwistStamped` | 订阅 | 发送速度微调 `linear.(x,y,z)` 与 `angular.z`（`frame_id` 白名单 `""`/`"map"`/`"base_link"`/`"body"`，与 `cmd_pose` 互斥） |
-| `/uav_ctrl/land` | `std_srvs/Trigger` | 服务 | 触发安全降落（支持飞手随时接管让权） |
-| `/uav_ctrl/hover` | `std_srvs/Trigger` | 服务 | 立刻原地刹停悬停 |
-| `/uav_ctrl/ready` | `std_msgs/Bool` | 发布 | `true` 表示飞控已连接、定位健康且处于 `OFFBOARD` 就绪状态 |
-| `/uav_ctrl/arrived` | `std_msgs/Bool` | 发布 | `true` 表示当前 `cmd_pose` 目标点已稳定到达（调试用） |
-| `/uav_ctrl/reached_stamp` | `std_msgs/Time` | 发布 | 目标到达时回执对应 `cmd_pose.header.stamp`（零竞态握手推荐） |
-| `/uav_ctrl/rejected_stamp` | `std_msgs/Time` | 发布 | 目标越界/非法被拒时回执对应 `cmd_pose.header.stamp`（防上层死锁） |
-| `/uav_ctrl/state` | `std_msgs/String` | 发布 | 当前内部状态名（调试监控用） |
-
-## 单独启动方式
+## 启动与默认值
 
 ```bash
 source devel/setup.bash
-# 仿真模式（自动解锁切 OFFBOARD，跳过外部 /Odometry 看门狗）
-roslaunch uav_ctrl ctrl.launch if_physical:=false
-
-# 实机模式（等待飞手遥控器解锁切 OFFBOARD，自动启用 /Odometry 看门狗）
 roslaunch uav_ctrl ctrl.launch if_physical:=true
 ```
 
-## 运行单元测试（Google Test）
+默认实机模式，无自动解锁。显式 launch 参数优先于 [配置文件](config/uav_ctrl.yaml)。只传入 `config_file` 时保留其中的模式和里程计话题。自动启动例外，需显式 `sim_auto_start:=true` 且同时满足 `if_physical:=false` 和仿真时钟。仿真推荐用根目录脚本。每个控制器实例服务一轮飞行，接管、失联或上锁后须检查实际状态并重新启动实例。
 
-核心安全与数学算法位于 `include/uav_ctrl/uav_ctrl_math.hpp`，对应测试位于 `test/test_uav_ctrl_math.cpp`：
+## 底座输入
 
-```bash
-cd ~/uav_base_ws
-# 编译并运行 uav_ctrl 单元测试
-catkin_make run_tests_uav_ctrl
-# 查看测试是否全部通过（返回码 0 表示全过）
-catkin_test_results build/test_results
-# 也可直接运行生成的测试二进制查看逐条详情
-./devel/lib/uav_ctrl/test_uav_ctrl_math
-```
+| 话题 | 用途和条件 |
+|---|---|
+| `/mavros/state` | 连接、解锁与模式。默认 2.5 秒超时 |
+| `/mavros/local_position/pose` | `map` 融合位姿，默认 0.5 秒超时 |
+| `/mavros/local_position/velocity_local` | 用三维速度模长判断是否稳定，缺失时不确认到点 |
+| `/Odometry` | 实机默认启用。要求 `camera_init → body`，仅检查数据流，不能证明 EKF2 已采纳 |
+
+各输入需使用同一时钟域，时间戳非零、递增且在有效期内。未来容差默认 0.1 秒，同时按单调时钟检查接收超时。无效消息不刷新有效期。实机不可启用 `/use_sim_time`。参见 [时间检查](src/freshness.hpp)。
+
+## 业务接口
+
+下表统一省略前缀 `/uav_ctrl/`。话题按控制器视角描述。
+
+| 名称 | 类型 | 行为 |
+|---|---|---|
+| `cmd_pose` | 订阅 geometry_msgs/PoseStamped | 时间戳兼作目标 ID。默认 1 秒有效，必须晚于上一条已接收指令。重复当前 ID 不重置进度 |
+| `goal_heartbeat` | 订阅 std_msgs/Time | 同一发布节点以 10 Hz 发送当前目标的原始 stamp。默认 1 秒无心跳会取消并保持当前位置，设为 0 可关闭该监测 |
+| `cmd_vel` | 订阅 geometry_msgs/TwistStamped | 新鲜的线速度和 angular.z。XY 按向量限幅，默认 0.8 m/s。指令默认 0.5 秒失效，失效后保持当前位置 |
+| `hover` | std_srvs/Trigger | 取消执行并锁定 PAUSED。拒绝后续位置和速度指令 |
+| `resume` | std_srvs/Trigger | 满足权限与定位条件时回到 HOVER，等待新目标。不会恢复旧目标 |
+| `land` | std_srvs/Trigger | 有权控制且仍在 OFFBOARD 时安排降落。目标执行期间仅接受当前命令发布节点的请求。success 仅表示调度结果，需等待终态 |
+| `state`、`ready` | 发布 std_msgs/String、std_msgs/Bool | 内部状态和控制条件。ready 为真仍须遵守当前目标所有权 |
+| `accepted_stamp`、`rejected_stamp` | 发布 std_msgs/Time | 目标已受理或已拒绝 |
+| `cancelled_stamp`、`reached_stamp` | 发布 std_msgs/Time | 未完成目标被取消，或本次目标已达到过稳定条件。回执会重复发送，按 ID 匹配和去重 |
+| `arrived` | 发布 std_msgs/Bool | 当前持续稳定状态。位置、偏航或速度超限会撤销，不能将旧的到点事件当成当前稳定状态 |
+
+默认 `map` 及空帧均使用定位启动时的固定前左上坐标。显式 `takeoff` 才读取 relative_xy、relative_z、relative_yaw。命令的全零四元数表示采用初次切入时的航向。输入定位四元数必须有效。机体速度用 `base_link`，兼容 `body` 仅表示同一 FLU 命令约定，不查询 TF。世界速度用 `map`。本节点不做传感器外参校准。
+
+同一时间只允许一个指令源。当前航点到达后可由原节点发送下一航点。不同源或位置与速度之间交接请先 hover、停止旧发布者、resume，再发送新指令。节点名用于防止协作时误抢权，不提供网络身份认证。
+
+## 故障和终态
+
+| 情况 | 行为 |
+|---|---|
+| WAIT_FCU → PRE_OFFBOARD → WAIT_OFFBOARD | 连续检查定位、围栏和状态，失效则重新等待。只有已解锁且处于 OFFBOARD 才进入 HOVER |
+| HOVER / POSE_CTRL / VEL_CTRL / PAUSED | 退出 OFFBOARD 优先让权。定位超时或已经越界且仍持有控制权时进入 LANDING。位姿无效时不继续生成位置目标 |
+| LANDING | 尝试降落服务，被拒时才尝试 AUTO.LAND。未确认时最多再请求三轮。进入 AUTO.LAND 后停止发送设定点和重复服务 |
+| LAND_FAILED | 请求仍未确认，需飞手处理。保留监控，有有效位姿且仍在 OFFBOARD 时保持位置。不会自行继续航线 |
+| RELEASED / LINK_LOST | 飞手或飞控接管、状态失效。撤销授权，停止输出，不自动重新切换或解锁 |
+| LANDED / DISARMED | 观察到 AUTO.LAND 后上锁为 LANDED，其他上锁为 DISARMED。此判据没有独立触地传感器确认 |
+
+定位不可用时无法保证保持位置或自动降落。现场须验证飞控本机 [Offboard 丢失行为](https://docs.px4.io/main/en/flight_modes/offboard) 与人工接管。位置模式的速度是参考点推进和前馈参数，实际速度由飞控闭环决定。

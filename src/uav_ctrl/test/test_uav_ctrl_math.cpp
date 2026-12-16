@@ -140,6 +140,20 @@ TEST(UavCtrlMathTest, YawSmoothShortestPathAcrossPi) {
   EXPECT_NEAR(final_yaw, degToRad(-170.0), 1e-6);
 }
 
+TEST(UavCtrlMathTest, VectorLimitPreservesDirection) {
+  const auto v = limitHorizontal(0.8, -0.8, 0.8);
+  EXPECT_NEAR(std::hypot(v.first, v.second), 0.8, 1e-9);
+  EXPECT_DOUBLE_EQ(v.first, -v.second);
+  EXPECT_DOUBLE_EQ(limitHorizontal(0.2, 0.1, 0.8).first, 0.2);
+  EXPECT_DOUBLE_EQ(limitHorizontal(0, 0, 0.8).second, 0);
+}
+
+TEST(UavCtrlMathTest, BrakingApproachesGoalWithoutStalling) {
+  EXPECT_DOUBLE_EQ(brakingScale(1, 0, 0, 0.5), 1);
+  EXPECT_NEAR(brakingScale(0, 0.25, 0, 0.5), 0.5, 1e-9);
+  EXPECT_GT(brakingScale(0, 0, 0, 0.5), 0);
+}
+
 int main(int argc, char** argv) {
   testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

@@ -11,7 +11,6 @@ logs/
 # Editor / OS / Python cache
 .vscode/
 .idea/
-.workbuddy/
 *.swp
 *~
 .DS_Store

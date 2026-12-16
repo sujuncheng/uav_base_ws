@@ -14,6 +14,7 @@ find_package(catkin REQUIRED COMPONENTS
 
 catkin_package(
   INCLUDE_DIRS include
+  CATKIN_DEPENDS geometry_msgs
 )
 
 if(NOT CMAKE_BUILD_TYPE)

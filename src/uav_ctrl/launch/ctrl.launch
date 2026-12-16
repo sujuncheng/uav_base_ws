@@ -1,12 +1,17 @@
-<?xml version="1.0"?>
 <launch>
   <arg name="config_file" default="$(find uav_ctrl)/config/uav_ctrl.yaml"/>
-  <arg name="if_physical" default="false"/>
-  <arg name="ext_odom_topic" default="/Odometry"/>
-
-  <node pkg="uav_ctrl" type="uav_ctrl_node" name="uav_ctrl_node" output="screen">
+  <arg name="if_physical" default="config"/>
+  <arg name="ext_odom_topic" default="config"/>
+  <arg name="use_ext_odom" default="config"/>
+  <arg name="goal_heartbeat_timeout" default="config"/>
+  <!-- 自动启动必须显式传入，且只在仿真时钟下生效 -->
+  <arg name="sim_auto_start" default="false"/>
+  <node pkg="uav_ctrl" type="uav_ctrl_node" name="uav_ctrl_node" clear_params="true" output="screen" required="true">
     <rosparam command="load" file="$(arg config_file)"/>
-    <param name="if_physical" value="$(arg if_physical)"/>
-    <param name="ext_odom_topic" value="$(arg ext_odom_topic)"/>
+    <param name="sim_auto_start" value="$(arg sim_auto_start)" type="bool"/>
+    <param unless="$(eval arg('if_physical') == 'config')" name="if_physical" value="$(arg if_physical)" type="bool"/>
+    <param unless="$(eval arg('ext_odom_topic') == 'config')" name="ext_odom_topic" value="$(arg ext_odom_topic)" type="str"/>
+    <param unless="$(eval arg('use_ext_odom') == 'config')" name="use_ext_odom" value="$(arg use_ext_odom)" type="bool"/>
+    <param unless="$(eval arg('goal_heartbeat_timeout') == 'config')" name="goal_heartbeat_timeout" value="$(arg goal_heartbeat_timeout)" type="double"/>
   </node>
 </launch>

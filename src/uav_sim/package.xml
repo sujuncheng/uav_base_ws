@@ -9,7 +9,8 @@
 
   <buildtool_depend>catkin</buildtool_depend>
   <exec_depend>mavros</exec_depend>
-  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>gazebo_ros</exec_depend>
+  <!-- PX4 与 mavlink_sitl_gazebo 来自外部源码树，见 README -->
 
   <export/>
 </package>

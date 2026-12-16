@@ -1,54 +1,49 @@
-/**
- * @file servo_3ch.ino
- * @brief 3路舵机控制 Arduino 固件
- *
- * 订阅 ROS 话题: /arduino_ros (geometry_msgs/Point)
- *   x -> 舵机1 (Pin 3), y -> 舵机2 (Pin 5), z -> 舵机3 (Pin 6), 范围 0~180°
- */
-
+// 3 路固件。命令 [正整数 ID, 各通道角度]，回执仅表示已写入驱动。
 #include <Servo.h>
 #include <ros.h>
-#include <geometry_msgs/Point.h>
+#include <std_msgs/Int32.h>
+#include <std_msgs/Int32MultiArray.h>
 
-#define SERVO_PIN_1 3
-#define SERVO_PIN_2 5
-#define SERVO_PIN_3 6
+const uint8_t PINS[] = {3, 5, 6};
+const uint8_t CHANNELS = sizeof(PINS) / sizeof(PINS[0]);
+Servo servos[CHANNELS];
+// 仅一收一发，给协商帧、命令与回执预留空间，减少 AVR 静态 RAM 占用。
+ros::NodeHandle_<ArduinoHardware, 2, 2, 160, 160> nh;
+std_msgs::Int32 ack;
+ros::Publisher ack_pub("/uav_servo/ack", &ack);
+int32_t last_id = 0;
+uint8_t previous[CHANNELS];
 
-ros::NodeHandle nh;
-
-Servo servo1;
-Servo servo2;
-Servo servo3;
-
-void messageCallback(const geometry_msgs::Point& msg)
-{
-  int angle1 = constrain((int)msg.x, 0, 180);
-  int angle2 = constrain((int)msg.y, 0, 180);
-  int angle3 = constrain((int)msg.z, 0, 180);
-
-  servo1.write(angle1);
-  servo2.write(angle2);
-  servo3.write(angle3);
+void command(const std_msgs::Int32MultiArray& msg) {
+  if (msg.data_length != CHANNELS + 1 || msg.data[0] <= 0) return;
+  const int32_t id = msg.data[0];
+  for (uint8_t i = 0; i < CHANNELS; ++i) {
+    const int32_t angle = msg.data[i + 1];
+    if (angle < 0 || angle > 180 || (id == last_id && angle != previous[i])) return;
+  }
+  if (id != last_id) {
+    for (uint8_t i = 0; i < CHANNELS; ++i) {
+      previous[i] = msg.data[i + 1];
+      servos[i].write(previous[i]);
+    }
+    last_id = id;
+  }
+  ack.data = id;
+  ack_pub.publish(&ack);
 }
+ros::Subscriber<std_msgs::Int32MultiArray> sub("/uav_servo/command", &command);
 
-ros::Subscriber<geometry_msgs::Point> sub("/arduino_ros", &messageCallback);
-
-void setup()
-{
-  servo1.attach(SERVO_PIN_1);
-  servo2.attach(SERVO_PIN_2);
-  servo3.attach(SERVO_PIN_3);
-
-  servo1.write(90);
-  servo2.write(90);
-  servo3.write(90);
-
+void setup() {
+  for (uint8_t i = 0; i < CHANNELS; ++i) {
+    servos[i].attach(PINS[i]);
+    servos[i].write(90);
+  }
   nh.initNode();
+  nh.advertise(ack_pub);
   nh.subscribe(sub);
 }
 
-void loop()
-{
+void loop() {
   nh.spinOnce();
   delay(10);
 }

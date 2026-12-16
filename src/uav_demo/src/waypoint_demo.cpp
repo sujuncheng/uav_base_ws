@@ -1,18 +1,4 @@
-/**
- * @file waypoint_demo.cpp
- * @brief 极简上层任务模板（C++ 版，零 MAVROS 样板、零竞态、防越界/卡死死锁）
- *
- * 通过标准 ROS 话题对接底层 uav_ctrl 节点，业务开发只需专注航点、识别与投放：
- *   订阅: /uav_ctrl/ready (Bool), /uav_ctrl/reached_stamp (Time),
- *         /uav_ctrl/rejected_stamp (Time), /uav_ctrl/state (String)
- *   发布: /uav_ctrl/cmd_pose (PoseStamped)  [视觉伺服可发 /uav_ctrl/cmd_vel]
- *   服务: /uav_ctrl/land (Trigger)          [舵机投放可发 /arduino_ros]
- */
-
-#include <cmath>
-#include <string>
-#include <vector>
-
+// ROS 航点示例。以同一时间戳确认、有限重试、续约和取消。
 #include <geometry_msgs/PoseStamped.h>
 #include <ros/ros.h>
 #include <std_msgs/Bool.h>
@@ -20,6 +6,10 @@
 #include <std_msgs/Time.h>
 #include <std_srvs/Trigger.h>
 #include <xmlrpcpp/XmlRpcValue.h>
+
+#include <cmath>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -32,14 +22,23 @@ struct Waypoint {
 };
 
 bool g_ready = false;
-ros::Time g_reached_stamp;
+ros::Time g_accepted_stamp, g_cancelled_stamp, g_reached_stamp;
+ros::SteadyTime g_status_time, g_ready_time;
+void acceptedCb(const std_msgs::Time::ConstPtr& msg) { g_accepted_stamp = msg->data; }
+void cancelledCb(const std_msgs::Time::ConstPtr& msg) { g_cancelled_stamp = msg->data; }
 ros::Time g_rejected_stamp;
 std::string g_ctrl_state;
 
-void readyCb(const std_msgs::Bool::ConstPtr& msg)         { g_ready = msg->data; }
-void reachedCb(const std_msgs::Time::ConstPtr& msg)       { g_reached_stamp = msg->data; }
-void rejectedCb(const std_msgs::Time::ConstPtr& msg)      { g_rejected_stamp = msg->data; }
-void stateCb(const std_msgs::String::ConstPtr& msg)       { g_ctrl_state = msg->data; }
+void readyCb(const std_msgs::Bool::ConstPtr& msg) {
+  g_ready = msg->data;
+  g_ready_time = ros::SteadyTime::now();
+}
+void reachedCb(const std_msgs::Time::ConstPtr& msg) { g_reached_stamp = msg->data; }
+void rejectedCb(const std_msgs::Time::ConstPtr& msg) { g_rejected_stamp = msg->data; }
+void stateCb(const std_msgs::String::ConstPtr& msg) {
+  g_ctrl_state = msg->data;
+  g_status_time = ros::SteadyTime::now();
+}
 
 bool xmlToFiniteDouble(XmlRpc::XmlRpcValue& v, double& out) {
   if (v.getType() == XmlRpc::XmlRpcValue::TypeInt) {
@@ -55,8 +54,8 @@ bool xmlToFiniteDouble(XmlRpc::XmlRpcValue& v, double& out) {
 
 bool parseWaypoints(ros::NodeHandle& pnh, std::vector<Waypoint>& out) {
   XmlRpc::XmlRpcValue wp_list;
-  if (!pnh.getParam("waypoints", wp_list) ||
-      wp_list.getType() != XmlRpc::XmlRpcValue::TypeArray || wp_list.size() == 0) {
+  if (!pnh.getParam("waypoints", wp_list) || wp_list.getType() != XmlRpc::XmlRpcValue::TypeArray ||
+      wp_list.size() == 0) {
     ROS_ERROR("[mission] Parameter ~waypoints is missing, not an array, or empty.");
     return false;
   }
@@ -64,13 +63,13 @@ bool parseWaypoints(ros::NodeHandle& pnh, std::vector<Waypoint>& out) {
   out.clear();
   out.reserve(wp_list.size());
   for (int i = 0; i < wp_list.size(); ++i) {
-    if (wp_list[i].getType() != XmlRpc::XmlRpcValue::TypeArray || wp_list[i].size() < 3) {
+    if (wp_list[i].getType() != XmlRpc::XmlRpcValue::TypeArray || wp_list[i].size() < 3 ||
+        wp_list[i].size() > 4) {
       ROS_ERROR("[mission] Invalid waypoint at index %d: expected [x, y, z] or [x, y, z, yaw_deg].", i);
       return false;
     }
     Waypoint wp;
-    if (!xmlToFiniteDouble(wp_list[i][0], wp.x) ||
-        !xmlToFiniteDouble(wp_list[i][1], wp.y) ||
+    if (!xmlToFiniteDouble(wp_list[i][0], wp.x) || !xmlToFiniteDouble(wp_list[i][1], wp.y) ||
         !xmlToFiniteDouble(wp_list[i][2], wp.z)) {
       ROS_ERROR("[mission] Non-numeric or non-finite x/y/z in waypoint index %d.", i);
       return false;
@@ -120,110 +119,112 @@ int main(int argc, char** argv) {
   ros::NodeHandle pnh("~");
 
   std::string frame_id;
-  double waypoint_timeout = 45.0;
-  bool abort_on_interrupt = true;
-  pnh.param<std::string>("frame_id", frame_id, "takeoff");
+  double waypoint_timeout, startup_timeout, landing_timeout;
+  pnh.param<std::string>("frame_id", frame_id, "map");
   pnh.param("waypoint_timeout", waypoint_timeout, 45.0);
-  pnh.param("abort_on_interrupt", abort_on_interrupt, true);
-
-  if (!frame_id.empty() && frame_id != "takeoff" && frame_id != "map") {
-    ROS_ERROR("[mission] Invalid ~frame_id='%s' (allowed: '', 'takeoff', 'map').", frame_id.c_str());
+  pnh.param("startup_timeout", startup_timeout, 90.0);
+  pnh.param("landing_timeout", landing_timeout, 60.0);
+  if ((frame_id != "map" && frame_id != "takeoff") ||
+      !(waypoint_timeout > 0 && startup_timeout > 0 && landing_timeout > 0) ||
+      !std::isfinite(waypoint_timeout + startup_timeout + landing_timeout)) {
+    ROS_ERROR("[mission] Invalid frame or timeout");
     return 1;
   }
-
   std::vector<Waypoint> waypoints;
-  if (!parseWaypoints(pnh, waypoints)) {
-    return 1;
-  }
-
-  ros::Subscriber ready_sub    = nh.subscribe("/uav_ctrl/ready", 10, readyCb);
-  ros::Subscriber reached_sub  = nh.subscribe("/uav_ctrl/reached_stamp", 10, reachedCb);
-  ros::Subscriber rejected_sub = nh.subscribe("/uav_ctrl/rejected_stamp", 10, rejectedCb);
-  ros::Subscriber state_sub    = nh.subscribe("/uav_ctrl/state", 10, stateCb);
-  ros::Publisher  pose_pub     = nh.advertise<geometry_msgs::PoseStamped>("/uav_ctrl/cmd_pose", 10);
-  ros::ServiceClient land_srv  = nh.serviceClient<std_srvs::Trigger>("/uav_ctrl/land");
-
-  ros::Rate rate(10.0);
-
-  // 1. 等待底层 uav_ctrl 进入 OFFBOARD 就绪状态且订阅已连接
-  ROS_INFO("[mission] Loaded %zu waypoints (frame='%s', timeout=%.1fs, abort_on_interrupt=%s). Waiting for /uav_ctrl/ready...",
-           waypoints.size(), frame_id.c_str(), waypoint_timeout, abort_on_interrupt ? "true" : "false");
-  while (ros::ok() && (!g_ready || pose_pub.getNumSubscribers() == 0)) {
+  if (!parseWaypoints(pnh, waypoints)) return 1;
+  auto ready_sub = nh.subscribe("/uav_ctrl/ready", 10, readyCb);
+  auto state_sub = nh.subscribe("/uav_ctrl/state", 10, stateCb);
+  auto accepted_sub = nh.subscribe("/uav_ctrl/accepted_stamp", 10, acceptedCb);
+  auto reached_sub = nh.subscribe("/uav_ctrl/reached_stamp", 10, reachedCb);
+  auto rejected_sub = nh.subscribe("/uav_ctrl/rejected_stamp", 10, rejectedCb);
+  auto cancelled_sub = nh.subscribe("/uav_ctrl/cancelled_stamp", 10, cancelledCb);
+  auto goal = nh.advertise<geometry_msgs::PoseStamped>("/uav_ctrl/cmd_pose", 1);
+  auto heartbeat = nh.advertise<std_msgs::Time>("/uav_ctrl/goal_heartbeat", 1);
+  auto land = nh.serviceClient<std_srvs::Trigger>("/uav_ctrl/land");
+  ros::WallRate rate(10);
+  auto seconds = [](ros::SteadyTime start) { return (ros::SteadyTime::now() - start).toSec(); };
+  auto fresh = [&]() {
+    return !g_status_time.isZero() && !g_ready_time.isZero() && seconds(g_status_time) < 1 &&
+           seconds(g_ready_time) < 1;
+  };
+  auto failed = []() {
+    return g_ctrl_state == "RELEASED" || g_ctrl_state == "DISARMED" || g_ctrl_state == "LAND_FAILED" ||
+           g_ctrl_state == "LINK_LOST";
+  };
+  const auto start = ros::SteadyTime::now();
+  ROS_INFO("[mission] Waiting for controller and command connections");
+  while (ros::ok()) {
     ros::spinOnce();
+    if (failed() || g_ctrl_state == "LANDED" || seconds(start) > startup_timeout) {
+      ROS_ERROR("[mission] Controller unavailable (%s)", g_ctrl_state.c_str());
+      return 1;
+    }
+    if (fresh() && g_ready && g_ctrl_state == "HOVER" && goal.getNumSubscribers() &&
+        heartbeat.getNumSubscribers() && accepted_sub.getNumPublishers() &&
+        cancelled_sub.getNumPublishers() && reached_sub.getNumPublishers() && rejected_sub.getNumPublishers())
+      break;
     rate.sleep();
   }
-
-  // 2. 依次执行所有航点（零 sleep、时间戳回执防竞态、超时与中断保护防死锁）
-  ros::Time prev_stamp(0);
-  bool mission_aborted = false;
-
-  for (size_t i = 0; ros::ok() && !mission_aborted && i < waypoints.size(); ++i) {
-    const Waypoint& wp = waypoints[i];
-
-    ros::Time cmd_stamp = nextUniqueStamp(prev_stamp);
-    ros::Time wp_start_time = ros::Time::now();
-    ros::Time last_send_time = wp_start_time;
-    ROS_INFO("[mission] Waypoint %zu/%zu -> (%.2f, %.2f, %.2f)", i + 1, waypoints.size(), wp.x, wp.y, wp.z);
-    pose_pub.publish(makePoseCmd(frame_id, cmd_stamp, wp));
-
-    bool was_paused = false;
+  ros::Time prev;
+  bool timed_out = false;
+  for (size_t i = 0; i < waypoints.size() && !timed_out; ++i) {
+    ros::spinOnce();
+    if (!ros::ok() || !fresh() || !g_ready ||
+        (i > 0 && (g_ctrl_state != "POSE_CTRL" || g_cancelled_stamp == prev)))
+      return 1;
+    std_msgs::Time beat;
+    beat.data = nextUniqueStamp(prev);
+    const auto sent = ros::SteadyTime::now();
+    const auto message = makePoseCmd(frame_id, beat.data, waypoints[i]);
+    int retries = 0;
+    goal.publish(message);
+    ROS_INFO("[mission] Waypoint %zu/%zu", i + 1, waypoints.size());
     while (ros::ok()) {
       ros::spinOnce();
-
-      if (g_reached_stamp == cmd_stamp) {
-        ROS_INFO("[mission] Reached waypoint %zu/%zu.", i + 1, waypoints.size());
-        break;
+      if (!fresh() || !g_ready || g_cancelled_stamp == beat.data || g_rejected_stamp == beat.data ||
+          g_ctrl_state == "VEL_CTRL") {
+        ROS_ERROR("[mission] Goal cancelled, rejected or interrupted (%s)", g_ctrl_state.c_str());
+        return 1;  // 控制器独立处置，不能因退出而请求抢权
       }
-      if (g_rejected_stamp == cmd_stamp) {
-        ROS_ERROR("[mission] Waypoint %zu/%zu REJECTED by uav_ctrl (outside geofence or invalid)! Aborting mission.",
-                  i + 1, waypoints.size());
-        mission_aborted = true;
-        break;
-      }
-      if (waypoint_timeout > 0.0 && (ros::Time::now() - wp_start_time).toSec() > waypoint_timeout) {
-        ROS_ERROR("[mission] Waypoint %zu/%zu TIMED OUT (> %.1f s)! Aborting mission.",
-                  i + 1, waypoints.size(), waypoint_timeout);
-        mission_aborted = true;
-        break;
-      }
-
-      if (!g_ready) {
-        if (abort_on_interrupt) {
-          ROS_WARN("[mission] uav_ctrl interrupted (%s). Aborting mission (will not auto-resume).",
-                   g_ctrl_state.c_str());
-          mission_aborted = true;
-          break;
+      heartbeat.publish(beat);
+      if (g_accepted_stamp != beat.data) {
+        if (retries < 2 && seconds(sent) >= (retries + 1) * 0.3 && seconds(sent) < 0.9 &&
+            seconds(sent) < waypoint_timeout && g_ctrl_state == "HOVER") {
+          ++retries;
+          goal.publish(message);
         }
-        was_paused = true;
-        ROS_WARN_THROTTLE(2.0, "[mission] uav_ctrl paused (%s), waiting to resume...", g_ctrl_state.c_str());
-      } else if (was_paused || (g_ctrl_state == "HOVER" && (ros::Time::now() - last_send_time).toSec() > 1.0)) {
-        was_paused = false;
-        cmd_stamp = nextUniqueStamp(prev_stamp);
-        wp_start_time = ros::Time::now();
-        last_send_time = wp_start_time;
-        ROS_INFO("[mission] Resending waypoint %zu/%zu.", i + 1, waypoints.size());
-        pose_pub.publish(makePoseCmd(frame_id, cmd_stamp, wp));
+        if (seconds(sent) > 2.0) {
+          ROS_ERROR("[mission] No goal acceptance");
+          return 1;
+        }
+      } else if (g_reached_stamp == beat.data && g_ctrl_state == "POSE_CTRL") {
+        ROS_INFO("[mission] Reached waypoint %zu/%zu", i + 1, waypoints.size());
+        break;
+      }
+      if (seconds(sent) > waypoint_timeout) {
+        ROS_ERROR("[mission] Waypoint timeout");
+        if (g_accepted_stamp != beat.data) return 1;
+        timed_out = true;
+        break;
       }
       rate.sleep();
     }
   }
-
-  // 3. 航点完成或遇越界/超时中止，请求底层安全降落并等待降落/让权完成
-  if (ros::ok() && g_ready) {
-    ROS_INFO("[mission] %s Calling /uav_ctrl/land...",
-             mission_aborted ? "Mission aborted." : "Mission complete.");
-    std_srvs::Trigger srv;
-    if (land_srv.waitForExistence(ros::Duration(2.0)) && land_srv.call(srv) && srv.response.success) {
-      ROS_INFO("[mission] %s Waiting for landing to finish...", srv.response.message.c_str());
-      ros::Duration(0.5).sleep();
-      while (ros::ok()) {
-        ros::spinOnce();
-        if (g_ctrl_state != "LANDING" && g_ctrl_state != "FAILSAFE") break;
-        rate.sleep();
-      }
-    } else {
-      ROS_WARN("[mission] Failed to call /uav_ctrl/land.");
-    }
+  std_srvs::Trigger srv;
+  if (!ros::ok() || !land.waitForExistence(ros::Duration(2))) return 1;
+  ros::spinOnce();
+  if (!fresh() || !g_ready || g_ctrl_state != "POSE_CTRL" || g_cancelled_stamp == prev || !land.call(srv) ||
+      !srv.response.success) {
+    ROS_ERROR("[mission] Landing not accepted");
+    return 1;
   }
-  return mission_aborted ? 1 : 0;
+  const auto request = ros::SteadyTime::now();
+  while (ros::ok() && seconds(request) < landing_timeout) {
+    ros::spinOnce();
+    if (!fresh() || failed()) break;
+    if (g_ctrl_state == "LANDED") return timed_out ? 1 : 0;
+    rate.sleep();
+  }
+  ROS_ERROR("[mission] Landing unconfirmed (%s)", g_ctrl_state.c_str());
+  return 1;
 }
