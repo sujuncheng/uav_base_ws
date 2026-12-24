@@ -9,7 +9,9 @@ import sys
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-MODELS = {"mid360": "MID360", "mid360s": "MID360s"}
+# The SDK's JSON keys and the ROS file names use different capitalization.
+MODELS = {"mid360": "MID360", "mid360s": "MID360s", "mid360l": "MID360l"}
+SDK_KEYS = {"mid360": "MID360", "mid360s": "Mid360s", "mid360l": "Mid360l"}
 
 
 def initialize(directory, model):
@@ -47,8 +49,9 @@ def check(directory, mode, model=None):
     if not isinstance(fcu, str) or not fcu.strip() or any(c.isspace() for c in fcu):
         raise ValueError("无效 fcu_url")
     net = json.loads((directory / "lidar.json").read_text())
-    key = "MID360" if actual == "mid360" else "Mid360s"
-    if key not in net or not net.get("lidar_configs"):
+    key = SDK_KEYS[actual]
+    if (not isinstance(net, dict) or set(SDK_KEYS.values()).intersection(net) != {key}
+            or not isinstance(net[key], dict) or not net.get("lidar_configs")):
         raise ValueError("lidar.json 与雷达型号不匹配或没有设备")
     read_yaml(directory / "mavros.yaml")
     if mode == "calib":

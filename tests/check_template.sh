@@ -28,7 +28,10 @@ catkin_make install -j4
     roslaunch --nodes uav_bringup communication.launch
     roslaunch --nodes uav_bringup localization.launch
     roslaunch --nodes lidar_imu_init livox_mid360.launch
-    roslaunch --nodes livox_ros_driver2 msg_MID360s.launch
+    for model in MID360 MID360s MID360l; do
+        roslaunch --nodes livox_ros_driver2 "msg_$model.launch"
+        roslaunch --nodes livox_ros_driver2 "rviz_$model.launch"
+    done
     test -s install/include/uav_lio_common/lio_output.hpp
     test -s install/share/uav_sim/launch/sim.launch
     test -s install/share/uav_sim/worlds/empty.world

@@ -56,6 +56,17 @@ set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Select matching headers and archive even when Catkin cached a system SDK.
+if(NOT "$ENV{LIVOX_SDK2_ROOT}" STREQUAL "")
+  get_filename_component(sdk_root "$ENV{LIVOX_SDK2_ROOT}" ABSOLUTE)
+  if(NOT EXISTS "${sdk_root}/include/livox_lidar_api.h" OR
+     NOT EXISTS "${sdk_root}/lib/liblivox_lidar_sdk_static.a")
+    message(FATAL_ERROR "LIVOX_SDK2_ROOT must point to an installed Livox-SDK2: ${sdk_root}")
+  endif()
+  set(LIVOX_LIDAR_SDK_INCLUDE_DIR "${sdk_root}/include" CACHE PATH "Livox-SDK2 headers" FORCE)
+  set(LIVOX_LIDAR_SDK_LIBRARY "${sdk_root}/lib/liblivox_lidar_sdk_static.a" CACHE FILEPATH "Livox-SDK2 archive" FORCE)
+endif()
+
 find_library(LIVOX_LIDAR_SDK_LIBRARY
   NAMES liblivox_lidar_sdk_static.a livox_lidar_sdk_static
   PATHS /usr/local/lib "$ENV{HOME}/.local/lib"
@@ -71,6 +82,7 @@ find_path(LIVOX_LIDAR_SDK_INCLUDE_DIR
 if(NOT LIVOX_LIDAR_SDK_INCLUDE_DIR)
   message(FATAL_ERROR "livox_lidar_api.h not found in /usr/local/include or $ENV{HOME}/.local/include. Please build and install Livox-SDK2 first.")
 endif()
+message(STATUS "Livox-SDK2: ${LIVOX_LIDAR_SDK_LIBRARY}")
 
 link_directories(${PCL_LIBRARY_DIRS})
 add_definitions(${PCL_DEFINITIONS})
@@ -107,10 +119,10 @@ target_sources(${PROJECT_NAME}_objects
 
 target_include_directories(${PROJECT_NAME}_objects
   PUBLIC
+  ${LIVOX_LIDAR_SDK_INCLUDE_DIR}
   ${catkin_INCLUDE_DIRS}
   ${PCL_INCLUDE_DIRS}
   ${APR_INCLUDE_DIRS}
-  ${LIVOX_LIDAR_SDK_INCLUDE_DIR}
   3rdparty
   src
 )
@@ -131,7 +143,7 @@ if(CATKIN_ENABLE_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(livox_driver_offline EXCLUDE_FROM_ALL
     test/mock_sdk.cpp $<TARGET_OBJECTS:${PROJECT_NAME}_objects>)
   target_include_directories(livox_driver_offline PRIVATE
-    ${catkin_INCLUDE_DIRS} ${LIVOX_LIDAR_SDK_INCLUDE_DIR} 3rdparty src)
+    ${LIVOX_LIDAR_SDK_INCLUDE_DIR} ${catkin_INCLUDE_DIRS} 3rdparty src)
   target_link_libraries(livox_driver_offline ${DRIVER_LIBS}
     -Wl,--wrap=LivoxLidarSdkInit -Wl,--wrap=LivoxLidarSdkUninit
     -Wl,--wrap=SetLivoxLidarInfoChangeCallback

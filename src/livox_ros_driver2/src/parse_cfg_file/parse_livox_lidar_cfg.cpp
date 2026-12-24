@@ -23,6 +23,7 @@
 //
 
 #include "parse_livox_lidar_cfg.h"
+#include "livox_lidar_api.h"
 #include <iostream>
 
 #include <arpa/inet.h>
@@ -46,6 +47,17 @@ bool LivoxLidarConfigParser::Parse(std::vector<UserLivoxLidarConfig> &lidar_conf
     if (doc.ParseStream(config_file).HasParseError() || !doc.IsObject()) {
       std::cout << "failed to parse config jason" << std::endl;
       break;
+    }
+    if (doc.HasMember("Mid360l")) {
+      // Check the linked static library, not just the installed headers.
+      LivoxLidarSdkVer version{};
+      GetLivoxLidarSdkVer(&version);
+      if (version.major < 1 || (version.major == 1 && version.minor < 5)) {
+        std::cerr << "MID360L requires Livox-SDK2 >= 1.5.0. Driver linked with "
+                  << version.major << "." << version.minor << "." << version.patch
+                  << ". Upgrade the SDK and rebuild livox_ros_driver2." << std::endl;
+        break;
+      }
     }
     if (!doc.HasMember("lidar_configs") ||
         !doc["lidar_configs"].IsArray() ||

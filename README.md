@@ -12,6 +12,8 @@ source devel/setup.bash
 bash start_px4_LIO.sh --vehicle config/vehicles/uav_01   # 使用已配置的机体目录
 ```
 
+同一套驱动可按机体切换 **MID360、MID360S、MID360L**，每次接入一台。MID360L 需链接 Livox-SDK2 1.5.0 或更新版本，见[SDK 安装与切换](docs/localization.md#使用前准备)。新机体可用 `python3 scripts/vehicle.py init config/vehicles/uav_l --model mid360l` 建档，核对 IP 并完成本机标定后再启动定位。
+
 现有 Mid360s 若已在源码配置中核实标定和网络，可继续使用 `bash start_px4_LIO.sh`。此入口只启动 MAVROS、Livox、FAST-LIO、里程计桥接与 TF。需要观察点云时可加 `--rviz`。
 
 | 赛事仓需要的数据 | 对接入口 |

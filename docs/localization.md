@@ -1,13 +1,13 @@
-# Livox Mid360s + PX4 雷达标定、建图与定位工作空间 (`uav_base_ws`)
+# Livox Mid360 系列 + PX4 雷达标定、建图与定位工作空间 (`uav_base_ws`)
 
 ## 工作空间简介
 
-本工作空间基于 ROS 1 Catkin，面向 Livox Mid360 / Mid360s、PX4 飞控和 MAVROS。FAST-LIO 从启动位置开始估计相对位姿，维护当前运行的局部地图。工作空间未接入已有地图重定位或回环优化，重新启动后需重新建立坐标基准。
+本工作空间基于 ROS 1 Catkin，面向 Livox MID360、MID360S、MID360L、PX4 飞控和 MAVROS。每次使用一台雷达，三种型号共用同一套点云、飞控 IMU 和定位接口。当前定位流程不支持多台雷达同时融合。FAST-LIO 从启动位置开始估计相对位姿，维护当前运行的局部地图。工作空间未接入已有地图重定位或回环优化，重新启动后需重新建立坐标基准。
 
 ### 数据链路与核心模块
 
 ```text
-Livox Mid360s (/livox/lidar) ──┐
+Livox 雷达 (/livox/lidar) ─────┐
                                ├──► FAST-LIO (/Odometry) ──► px4_realsense_bridge (/mavros/odometry/out) ──► PX4 EKF2
 PX4 飞控 (/mavros/imu/data_raw)┘         ▲
                                          │ (外参 + 时间偏移)
@@ -24,11 +24,28 @@ PX4 飞控 (/mavros/imu/data_raw)┘         ▲
 
 ## 使用前准备
 
-1. **安装 Livox-SDK2**：先将支持 Mid360s 的最新版 `Livox-SDK2` 编译并安装至 `/usr/local`（确保生成 `/usr/local/lib/liblivox_lidar_sdk_static.a`）。注意：新版 `Livox-SDK2` 同时兼容 `MID360_config.json`（对象式 `host_net_info`）与 `MID360s_config.json`（数组式 `host_net_info`），旧版 SDK 无法编译或运行本驱动。
-2. **安装 ROS1 依赖**：确保已安装 `mavros`、`mavros_extras`、`pcl_ros`、`eigen_conversions`、`tf2_ros`、`ceres-solver` 等基础依赖包。
-3. **配置雷达网络 IP**：根据实际使用的雷达型号修改 `src/livox_ros_driver2/config/MID360s_config.json`（或 `MID360_config.json`）中的主机 IP 与雷达 IP。
-4. **确认飞控串口**：默认配置连接 `/dev/ttyACM0:921600`（可通过启动脚本 `--fcu` 参数覆盖），确保当前用户拥有串口读写权限（如已加入 `dialout` 用户组）。
-5. 请按所用固件核对 PX4 的外部定位输入、时钟、坐标系和融合状态。工作空间未修改 PX4 的融合参数。
+### 安装 Livox-SDK2
+
+三款共用时建议使用 1.5.2（官方提交 `c0796f0`）。1.5.0 起支持 MID360L。已有 1.4.3 的环境仍可编译并使用 MID360 和 MID360S，选择 MID360L 会提示升级。驱动静态链接 SDK，升级后必须重新编译。仓内 ROS1 驱动已合入官方 `2144554` 的 L 型号配置和启动入口，保留了本仓的消息检查、设备过滤和档案参数。
+
+可在用户目录安装 SDK，无需覆盖系统版本。在 Ubuntu 20.04 下将 `sdk_src` 指向官方源码目录。若本机已有 1.5.2 的安装目录，只需将 `LIVOX_SDK2_ROOT` 指向该目录。
+
+```bash
+sdk_src=/mnt/f/Projects/Livox/Livox-SDK2  # WSL 示例，机载端替换为本机源码路径
+export LIVOX_SDK2_ROOT="$HOME/.local/opt/livox-sdk2-1.5.2"
+cmake -S "$sdk_src" -B "$HOME/.cache/livox-sdk2-build"
+cmake --build "$HOME/.cache/livox-sdk2-build" --parallel 4
+cmake --install "$HOME/.cache/livox-sdk2-build" --prefix "$LIVOX_SDK2_ROOT"
+```
+
+在同一终端执行下方工作空间构建。`LIVOX_SDK2_ROOT` 应包含 `include/` 和 `lib/liblivox_lidar_sdk_static.a`。构建时检查 `Livox-SDK2:` 打印的静态库路径。Catkin 会缓存所选路径，清空构建目录或运行临时工作空间的离线测试时需重新导出该变量。切回系统版本可用 `LIVOX_SDK2_ROOT=/usr/local bash build.sh localization`。
+
+### 核对设备和依赖
+
+1. 安装 `mavros`、`mavros_extras`、`pcl_ros`、`eigen_conversions`、`tf2_ros`、`ceres-solver` 等 ROS1 依赖。
+2. 按[机体档案](../config/vehicles/README.md)配置 `lidar.json`。不使用档案时按型号编辑 `src/livox_ros_driver2/config/` 下的 JSON。MID360 的模板使用对象式 `host_net_info`，S 和 L 使用数组。三款的 `lidar_summary_info.lidar_type` 都是 `8`。
+3. 默认飞控串口为 `/dev/ttyACM0:921600`，可用 `--fcu` 覆盖。确保当前用户拥有串口读写权限。
+4. 请按所用固件核对 PX4 的外部定位输入、时钟、坐标系和融合状态。工作空间未修改 PX4 的融合参数。
 
 ---
 
@@ -76,7 +93,10 @@ LIVOX_WS_PARALLEL=OFF bash tests/run_offline.sh
 bash start_px4_LIO.sh
 
 # 切换使用 Mid360 雷达启动
-bash start_px4_LIO.sh --mid360 --vehicle config/vehicles/uav_01
+bash start_px4_LIO.sh --mid360 --vehicle config/vehicles/uav_mid360
+
+# MID360L，使用已完成本机标定的独立档案
+bash start_px4_LIO.sh --vehicle config/vehicles/uav_l
 
 # 指定飞控串口与波特率（默认 /dev/ttyACM0:921600）
 bash start_px4_LIO.sh --fcu /dev/ttyTHS1:921600
@@ -131,8 +151,8 @@ rostopic echo /mavros/local_position/pose # 查看飞控融合后的本地位置
 | `/mavros/imu/data_raw` | `sensor_msgs/Imu` | 约 150 Hz（本机实测） | 启动脚本通过 `set_message_interval 105 200` 请求 200 Hz，实际频率取决于飞控和链路 |
 | `/Odometry` | `nav_msgs/Odometry` | 10 Hz | FAST-LIO 实时激光-惯性里程计（`camera_init` → `body`） |
 | `/mavros/odometry/out` | `nav_msgs/Odometry` | 10 Hz | 经 `px4_realsense_bridge` 转发给 PX4 EKF2 的外部里程计（`odom` → `base_link`） |
-| `/livox/lidar` | `livox_ros_driver2/CustomMsg` | 10 Hz | Mid360/Mid360s 原始自定义格式点云 |
-| `/livox/imu` | `sensor_msgs/Imu` | 200 Hz | 雷达内置 IMU（加速度单位为 `g`） |
+| `/livox/lidar` | `livox_ros_driver2/CustomMsg` | 10 Hz | MID360、MID360S、MID360L 共用的自定义格式点云 |
+| `/livox/imu` | `sensor_msgs/Imu` | 以实测为准 | 雷达内置 IMU（加速度单位为 `g`），默认定位使用飞控 IMU |
 | `/cloud_registered` | `sensor_msgs/PointCloud2` | 10 Hz | FAST-LIO 去畸变后的世界系配准点云（`camera_init`） |
 | `/cloud_registered_body` | `sensor_msgs/PointCloud2` | 10 Hz | FAST-LIO 去畸变后的机体系点云（`body`，可用于局部避障/规划） |
 
@@ -189,6 +209,9 @@ bash start_calibration.sh
 
 # 切换使用 Mid360 雷达标定
 bash start_calibration.sh --mid360
+
+# MID360L，使用已核对网络地址和串口的档案
+bash start_calibration.sh --vehicle config/vehicles/uav_l
 
 # 指定飞控串口与波特率（默认 /dev/ttyACM0:921600）
 bash start_calibration.sh --fcu /dev/ttyTHS1:921600

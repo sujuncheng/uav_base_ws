@@ -21,8 +21,10 @@
 
 `tests/test_peripherals.py` 使用合成图像、临时标定和模拟回执。固件须另外使用 Arduino Servo 和 Noetic rosserial 生成的 ros_lib 分别编译。上述检查不验证真实传感器外参、机械动作或现场飞行表现。
 
-`python3 tests/test_profiles.py` 校验档案隔离和两种机型的 launch 参数传递，并检查示例拒绝不匹配的目标环境。不同网络命名空间仍共享本工作空间的文件锁，运行完整回归时请关闭同一工作空间的其他仿真。
+`python3 tests/test_profiles.py` 校验 MID360、MID360S、MID360L 的档案隔离、SDK 型号键和 launch 参数传递，并检查示例拒绝不匹配的目标环境。不同网络命名空间仍共享本工作空间的文件锁，运行完整回归时请关闭同一工作空间的其他仿真。
 
 `python3 tests/test_supervisor.py` 在临时目录中用替身进程检查启动互斥、控制器存活时的退出保护、驱动与建图退出后保留通信、通信退出时清理。故障测试的模拟服务会故意拒绝请求，预期终态可为 `LAND_FAILED`，只验证软件状态机，未验证实际飞行结果。
 
 另行运行 `bash tests/run_offline.sh` 验证六个定位相关包。测试复制临时工作空间，检查驱动 SDK 模拟、标定求解、150/200 Hz 合成 IMU、世界系与机体系点云、里程计转发及无控制输出。完整构建需要 Livox SDK2 以及[定位依赖](../docs/localization.md)。
+
+验证三款模拟收包时，导出 `LIVOX_SDK2_ROOT` 指向 1.5.2 安装目录，检查日志包含 `PASS MID360l mock point cloud and IMU`。使用旧 SDK 时改为验证拒绝启动 MID360L。建图和标定还分别测试了整帧 `line=0` 的点云。离线测试不验证实际网络、固件和机体标定精度。

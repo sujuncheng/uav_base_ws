@@ -12,4 +12,7 @@ case "$profile" in
     *) echo "Usage: bash build.sh [localization|full|sim|core]"; exit 2 ;;
 esac
 source /opt/ros/noetic/setup.bash
-catkin_make -j"${JOBS:-4}" -DCATKIN_WHITELIST_PACKAGES="$packages"
+args=()
+# Changing an environment variable alone does not invalidate Catkin's CMake cache.
+if [[ -n "${LIVOX_SDK2_ROOT:-}" ]]; then args+=(--force-cmake); fi
+catkin_make -j"${JOBS:-4}" "${args[@]}" -DCATKIN_WHITELIST_PACKAGES="$packages"

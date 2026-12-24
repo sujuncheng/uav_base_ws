@@ -142,9 +142,11 @@ void PubHandler::OnLivoxLidarPointCloudCallback(uint32_t handle, const uint8_t d
   packet.extrinsic_enable = false; 
   if (dev_type == LivoxLidarDeviceType::kLivoxLidarTypeIndustrialHAP) {
     packet.line_num = kLineNumberHAP;
-  } else if (dev_type == LivoxLidarDeviceType::kLivoxLidarTypeMid360||dev_type==LivoxLidarDeviceType::kLivoxLidarTypeMid360s) {
+  } else if (dev_type == LivoxLidarDeviceType::kLivoxLidarTypeMid360 ||
+             dev_type == LivoxLidarDeviceType::kLivoxLidarTypeMid360s) {
     packet.line_num = kLineNumberMid360;
   } else {
+    // Official driver 1.2.8 also uses the default (line 0) for MID360L.
     packet.line_num = kLineNumberDefault;
   }
   packet.data_type = data->data_type;

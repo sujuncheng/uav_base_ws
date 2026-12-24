@@ -26,27 +26,29 @@ void __wrap_SetLivoxLidarInfoChangeCallback(LivoxLidarInfoChangeCallback, void* 
 }
 
 uint16_t __wrap_LivoxLidarAddPointCloudObserver(LivoxLidarPointCloudObserver cb, void* client) {
-  if (std::getenv("TEST_LIVOX_STREAM")) {
+  if (const char* stream = std::getenv("TEST_LIVOX_STREAM")) {
+    const auto device = static_cast<uint8_t>(std::stoi(stream));
     sender = std::thread([=] {
       const size_t header = offsetof(LivoxLidarEthernetPacket, data);
-      LivoxLidarCartesianHighRawPoint points[2] = {{1000, 0, 0, 1, 0}, {2000, 0, 0, 2, 0}};
+      LivoxLidarCartesianHighRawPoint points[4] = {
+          {1000, 0, 0, 1, 0}, {2000, 0, 0, 2, 0}, {3000, 0, 0, 3, 0}, {4000, 0, 0, 4, 0}};
       LivoxLidarImuRawPoint imu = {0, 0, 0, 0, 0, 1};
       uint8_t bytes[header + sizeof(points)]{};
       auto* packet = reinterpret_cast<LivoxLidarEthernetPacket*>(bytes);
       while (!stop) {
         packet->data_type = kLivoxLidarCartesianCoordinateHighData;
         packet->length = sizeof(bytes);
-        packet->time_interval = 1000;
+        packet->time_interval = 2000;
         packet->dot_num = 65535;  // Inconsistent with payload size, must be dropped.
-        cb(handle, kLivoxLidarTypeMid360s, packet, client);
-        packet->dot_num = 2;
+        cb(handle, device, packet, client);
+        packet->dot_num = 4;
         std::memcpy(packet->data, points, sizeof(points));
-        cb(handle, kLivoxLidarTypeMid360s, packet, client);
+        cb(handle, device, packet, client);
         packet->data_type = kLivoxLidarImuData;
         packet->length = header + sizeof(imu);
         packet->dot_num = 1;
         std::memcpy(packet->data, &imu, sizeof(imu));
-        cb(handle, kLivoxLidarTypeMid360s, packet, client);
+        cb(handle, device, packet, client);
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
       }
     });

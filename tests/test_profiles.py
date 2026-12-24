@@ -1,4 +1,5 @@
 """No hardware, ROS master or running graph is needed for these checks."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from check_target import verify
 from vehicle import MODELS, check, initialize
+
+SDK_KEYS = {"mid360": "MID360", "mid360s": "Mid360s", "mid360l": "Mid360l"}
 
 
 class Profiles(unittest.TestCase):
@@ -32,9 +35,41 @@ class Profiles(unittest.TestCase):
             verify("--physical", fake, sim)
         self.assertEqual(subprocess.call(["bash", "start_demo.sh", "--cpp"]), 2)
 
+    def test_driver_defaults(self):
+        for model, key in SDK_KEYS.items():
+            with self.subTest(model=model), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp) / "profile"
+                initialize(directory, model)
+                path = directory / "lidar.json"
+                net = json.loads(path.read_text())
+                self.assertEqual(set(net).intersection(SDK_KEYS.values()), {key})
+                name = MODELS[model]
+                params = yaml.safe_load(subprocess.check_output(
+                    ["roslaunch", "--dump-params", "livox_ros_driver2", f"msg_{name}.launch"], timeout=10))
+                default = Path(params["/user_config_path"])
+                self.assertEqual(default.name, f"{name}_config.json")
+                self.assertEqual(json.loads(default.read_text()), net)
+                self.assertEqual(params["/xfer_format"], 1)
+                self.assertEqual(params["/multi_topic"], 0)
+                self.assertEqual(params["/publish_freq"], 10.0)
+                self.assertEqual(params["/frame_id"], "livox_frame")
+                rviz = yaml.safe_load(subprocess.check_output(
+                    ["roslaunch", "--dump-params", "livox_ros_driver2", f"rviz_{name}.launch",
+                     "config_file:=" + str(path)], timeout=10))
+                self.assertEqual(rviz["/user_config_path"], str(path))
+                self.assertEqual(rviz["/xfer_format"], 0)
+                device = net.pop(key)
+                for other in set(SDK_KEYS.values()) - {key}:
+                    path.write_text(json.dumps({**net, other: device}))
+                    with self.assertRaises(ValueError):
+                        check(directory, "calib")
+                    path.write_text(json.dumps({**net, key: device, other: device}))
+                    with self.assertRaises(ValueError):
+                        check(directory, "calib")
+
     def test_no_implicit_calibration(self):
-        for model in ("mid360", "mid360s"):
-            with tempfile.TemporaryDirectory() as tmp:
+        for model in SDK_KEYS:
+            with self.subTest(model=model), tempfile.TemporaryDirectory() as tmp:
                 directory = Path(tmp) / "local profile"
                 initialize(directory, model)
                 with self.assertRaises(FileExistsError):
@@ -47,8 +82,9 @@ class Profiles(unittest.TestCase):
                 config["mapping"].update(extrinsic_R=[1, 0, 0, 0, 1, 0, 0, 0, 1], extrinsic_T=[0, 0, 0])
                 (directory / "mapping.yaml").write_text(yaml.safe_dump(config))
                 self.assertEqual(check(directory, "platform")[0], model)
-                with self.assertRaises(ValueError):
-                    check(directory, "lio", "mid360s" if model == "mid360" else "mid360")
+                for other in SDK_KEYS.keys() - {model}:
+                    with self.assertRaises(ValueError):
+                        check(directory, "lio", other)
                 # Exercise the installed launch include chain without opening a device.
                 for package, launch, arg, file, expected in [
                     ("uav_bringup", "localization.launch", "config_file", "mapping.yaml", "/mapping/extrinsic_R"),

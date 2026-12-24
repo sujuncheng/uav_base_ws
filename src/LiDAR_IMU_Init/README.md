@@ -1,6 +1,6 @@
-# LiDAR_IMU_Init（Mid360s 外参与时间偏移标定精简版）
+# LiDAR_IMU_Init（Mid360 系列外参与时间偏移标定精简版）
 
-本功能包基于港大 MaRS 实验室开源的 **LiDAR_IMU_Init**，用于自动标定 **Livox Mid360s 激光雷达与 IMU 之间的旋转外参、平移外参及时间偏移**。本包已移除演示图片、MATLAB 后处理脚本、历史运行产物（`.pcd`/`.txt`）以及其它雷达型号的配置与 launch 文件，仅保留 Mid360s 标定所需最小集合。
+本功能包基于港大 MaRS 实验室开源的 **LiDAR_IMU_Init**，用于标定 MID360、MID360S 或 MID360L 与 IMU 之间的旋转外参、平移外参及时间偏移。三款共用标定程序，结果按[机体档案](../../config/vehicles/README.md)分别保存。
 
 ## 功能说明
 
@@ -14,7 +14,7 @@
 ## 精简与修复内容
 
 - **依赖与并行编译修复**：补齐了 `CMakeLists.txt` 与 `package.xml` 对 `livox_ros_driver2` 及消息生成目标的正式依赖，并支持 ARM64 多核编译；
-- **参数修正**：将 `config/mid360_O.yaml` 与 `config/mid360_N.yaml` 中的雷达线数 `scan_line` 修正为 `4`（匹配 Mid360s 实际线数），默认关闭 `pcd_save_en` 避免标定过程产生超大点云文件；
+- **点云预处理**默认使用 `scan_line=4`，允许点的 `line` 取 0 到 3，兼容 MID360L 驱动的 `line=0`。默认关闭 `pcd_save_en` 避免标定过程产生超大点云文件。
 - **无头终端兼容**：`launch/livox_mid360.launch` 默认 `rviz:=false`，可在 SSH 终端直接查看激励进度条。
 
 ## 精简后目录结构
@@ -27,7 +27,7 @@ LiDAR_IMU_Init/
 │   ├── mid360_O.yaml             # 使用飞控外部 IMU (/mavros/imu/data_raw) 的标定配置（默认）
 │   └── mid360_N.yaml             # 使用雷达内置 IMU (/livox/imu) 的标定配置（备用）
 ├── launch/
-│   └── livox_mid360.launch       # Mid360s 标定启动文件（节点可执行文件名为 fastlio_mapping_c）
+│   └── livox_mid360.launch       # Mid360 系列标定启动文件（节点可执行文件名为 fastlio_mapping_c）
 ├── rviz_cfg/
 │   └── fast_lo.rviz              # RViz 可视化配置
 ├── msg/                          # Pose6D.msg, States.msg

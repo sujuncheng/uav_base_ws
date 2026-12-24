@@ -5,8 +5,19 @@
 ```bash
 cd ~/uav_base_ws
 python3 scripts/vehicle.py init config/vehicles/uav_01 --model mid360s
-# 另一种型号选择 --model mid360
+# MID360L 使用独立目录，MID360 用 --model mid360
+python3 scripts/vehicle.py init config/vehicles/uav_l --model mid360l
 ```
+
+每个档案只选一种型号。`--vehicle` 根据 `vehicle.yaml` 自动选择驱动，显式指定型号时两者必须一致。SDK 的型号键区分大小写，MID360L 的文件名和键末尾均为小写字母 `l`。
+
+| 设备 | `--model` | `lidar.json` 顶层键 | 驱动配置模板 |
+|---|---|---|---|
+| MID360 | `mid360` | `MID360` | `MID360_config.json` |
+| MID360S | `mid360s` | `Mid360s` | `MID360s_config.json` |
+| MID360L | `mid360l` | `Mid360l` | `MID360l_config.json` |
+
+MID360L 需要 [Livox-SDK2 ≥ 1.5.0](../../docs/localization.md#使用前准备)。请将档案 `lidar.json` 中的 `Mid360l.host_net_info[0].host_ip` 改成主机网口地址，将 `lidar_configs[0].ip` 改成雷达实际地址。模板中的 `192.168.1.5` 与 `192.168.1.12` 仅为示例。
 
 | 文件 | 内容 |
 |---|---|
@@ -28,4 +39,4 @@ bash start_px4_LIO.sh --vehicle config/vehicles/uav_01
 
 `--vehicle` 接受目录绝对路径或相对工作空间根目录的路径。机体数据默认保存至该目录的 `data/fast_lio/` 和 `data/lidar_imu_init/`，包括 `data/lidar_imu_init/result/Initialization_result.txt`。显式设置 `UAV_DATA_DIR` 时优先使用该值，请确保不同机体不会写入同一路径。
 
-`start_physical.sh --vehicle ...` 可加载同一配置和可选控制器。已有 Mid360s 源码配置保持兼容。使用 Mid360 时可单独传 `--mid360 --mapping-config /绝对路径/mapping.yaml`，按该型号的源码网络配置启动。不要把另一架机体的标定值当作本机实测值。
+`start_physical.sh --vehicle ...` 可加载同一配置和可选控制器。已有 Mid360s 源码配置保持兼容。不使用档案时，Mid360 和 Mid360L 需分别传 `--mid360` 或 `--mid360l`，并在建图时加 `--mapping-config /绝对路径/mapping.yaml`。此时驱动使用源码中的网络配置。换雷达或改变安装位置后请重新标定。

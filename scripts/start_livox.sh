@@ -14,7 +14,6 @@ esac
 MODE="$1"
 shift
 RVIZ_ENABLE="false"
-LIVOX_LAUNCH="msg_MID360s.launch"
 FCU_URL=""
 MODEL=""
 VEHICLE=""
@@ -25,7 +24,7 @@ COMM_ARGS=()
 IGNORE_IMU_RATE="false"
 
 usage() {
-    echo "Usage: bash $ENTRY [--vehicle DIR] [--mid360|--mid360s] [--mapping-config YAML] [--fcu <url>] [--rviz] [--ignore-imu-rate]"
+    echo "Usage: bash $ENTRY [--vehicle DIR] [--mid360|--mid360s|--mid360l] [--mapping-config YAML] [--fcu <url>] [--rviz] [--ignore-imu-rate]"
 }
 
 while [ $# -gt 0 ]; do
@@ -33,7 +32,7 @@ while [ $# -gt 0 ]; do
         --rviz)
             RVIZ_ENABLE="true"
             ;;
-        --mid360|--mid360s)
+        --mid360|--mid360s|--mid360l)
             [[ -z "$MODEL" ]] || { usage; exit 2; }
             MODEL="${1#--}" ;;
         --vehicle|--mapping-config)
@@ -103,11 +102,16 @@ if [[ -n "$VEHICLE" ]]; then
 elif [[ -n "$MAPPING_CONFIG" ]]; then
     [[ "$MODE" != calib && -f "$MAPPING_CONFIG" ]] || { usage; exit 2; }
     TARGET+=("config_file:=$(realpath "$MAPPING_CONFIG")")
-elif [[ "$MODEL" == mid360 && "$MODE" != calib ]]; then
+elif [[ "${MODEL:-mid360s}" != mid360s && "$MODE" != calib ]]; then
     echo "[ERROR] 仓库预置外参属于 Mid360s。请用 --vehicle 或 --mapping-config 指定该机体的配置。" >&2
     exit 2
 fi
-if [[ "$MODEL" == mid360 ]]; then LIVOX_LAUNCH="msg_MID360.launch"; fi
+case "${MODEL:-mid360s}" in
+    mid360)  LIVOX_LAUNCH="msg_MID360.launch" ;;
+    mid360s) LIVOX_LAUNCH="msg_MID360s.launch" ;;
+    mid360l) LIVOX_LAUNCH="msg_MID360l.launch" ;;
+    *) usage; exit 2 ;;
+esac
 FCU_URL="${FCU_URL:-/dev/ttyACM0:921600}"
 
 # ---- 上电预检 1：防止重复启动 ----

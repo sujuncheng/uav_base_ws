@@ -1,6 +1,6 @@
-# FAST_LIO（Mid360s 建图与定位精简版）
+# FAST_LIO（Mid360 系列建图与定位精简版）
 
-本功能包基于港大 MaRS 实验室开源的 **FAST-LIO2**，针对本工作空间的 **Livox Mid360s + PX4 飞控** 定位与建图任务进行了适配与精简：移除了论文文档/演示图集、历史生成点云与日志，以及其他型号雷达（Avia、Horizon、Ouster、Velodyne）的配置文件，仅保留 Mid360s 所需文件。
+本功能包基于港大 MaRS 实验室开源的 **FAST-LIO2**，接收 MID360、MID360S 或 MID360L 的 `/livox/lidar` 和 PX4 飞控 IMU。三款共用建图程序，源码默认外参来自一架 Mid360s 机体。请通过[独立机体档案](../../config/vehicles/README.md)加载本机外参与时间偏移。
 
 ## 功能说明
 
@@ -27,7 +27,7 @@ FAST_LIO/
 ├── config/
 │   └── mid360.yaml               # Mid360s + PX4 飞控 IMU 核心参数配置
 ├── launch/
-│   └── mapping_mid360.launch     # Mid360s 建图与定位启动文件（默认 rviz:=false）
+│   └── mapping_mid360.launch     # Mid360 系列建图与定位启动文件（默认 rviz:=false）
 ├── rviz_cfg/
 │   └── loam_livox.rviz           # RViz 可视化配置
 ├── msg/Pose6D.msg

@@ -32,6 +32,7 @@ case "$*" in
     *communication.launch*) group=comm ;;
     *livox_ros_driver2*) group=driver ;;
     *localization.launch*) group=lio ;;
+    *livox_mid360.launch*) group=calib ;;
     *) exit 2 ;;
 esac
 trap 'echo TERM > "$group.stopped"; exit 0' TERM
@@ -74,11 +75,18 @@ while :; do sleep 0.05; done
         self.assertTrue((self.ws / "comm.stopped").exists())
 
     def test_vehicle(self):
+        self.assertIn("msg_MID360s.launch", (self.ws / "driver.args").read_text())
         self.finish()
+        for name in ("MID360", "MID360s", "MID360l"):
+            with self.subTest(model=name):
+                self.check_vehicle(name)
+            self.finish()
+
+    def check_vehicle(self, name):
         source = Path(__file__).resolve().parents[1]
-        profile = self.ws / "vehicle 01"
+        profile = self.ws / ("vehicle " + name)
         subprocess.run(["python3", str(source / "scripts/vehicle.py"), "init",
-                        str(profile), "--model", "mid360s"], check=True)
+                        str(profile), "--model", name.lower()], check=True)
         args = self.args + ["--vehicle", str(profile)]
         self.assertNotEqual(subprocess.call(args, cwd=self.ws, stdout=self.log, timeout=3), 0)
         shutil.copyfile(source / "src/FAST_LIO/config/mid360.yaml", profile / "mapping.yaml")
@@ -87,7 +95,26 @@ while :; do sleep 0.05; done
         self.wait_for("lio.pid")
         for group, file in (("comm", "mavros.yaml"), ("lio", "mapping.yaml"), ("driver", "lidar.json")):
             self.assertIn(str(profile / file), (self.ws / (group + ".args")).read_text())
+        self.assertIn(f"msg_{name}.launch", (self.ws / "driver.args").read_text())
         self.assertIn("fcu_url:=fixture", (self.ws / "comm.args").read_text())
+
+    def test_non_default_model_requires_calibration(self):
+        self.finish()
+        (self.ws / "comm.pid").unlink()
+        for flag in ("--mid360", "--mid360l"):
+            with self.subTest(flag=flag):
+                self.proc = subprocess.Popen(self.args + [flag], cwd=self.ws, stdout=self.log,
+                                             stderr=subprocess.STDOUT)
+                self.assertEqual(self.proc.wait(timeout=3), 2)
+                self.assertFalse((self.ws / "comm.pid").exists())
+            self.finish()
+
+    def test_mid360l_calibration(self):
+        self.finish()
+        args = ["bash", "scripts/start_livox.sh", "calib", "--mid360l", "--fcu", "fixture"]
+        self.proc = subprocess.Popen(args, cwd=self.ws, stdout=self.log, stderr=subprocess.STDOUT)
+        self.wait_for("calib.pid")
+        self.assertIn("msg_MID360l.launch", (self.ws / "driver.args").read_text())
 
     def test_mapping_exit(self):
         second = subprocess.run(self.args, cwd=self.ws, stdout=self.log, timeout=3)

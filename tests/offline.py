@@ -77,30 +77,41 @@ def checks():
 
 
 def driver():
-    config = Path.cwd() / "mock.json"
-    config.write_text('{"lidar_summary_info":{"lidar_type":8},"lidar_configs":[{"ip":"127.0.0.1"}]}')
-    rospy.set_param("/user_config_path", str(config))
     rospy.set_param("/xfer_format", 1)
     clouds, motion = [], []
     lidar = rospy.Subscriber("/livox/lidar", CustomMsg, clouds.append)
     imu = rospy.Subscriber("/livox/imu", Imu, motion.append)
-    for name in ("silent", "streaming"):
+    # Device IDs are LivoxLidarDeviceType values, distinct from JSON lidar_type=8.
+    for model, device, lines in (("MID360s", None, 4), ("MID360", 9, 4),
+                                 ("MID360s", 35, 4), ("MID360l", 41, 1)):
+        name = model if device else "silent"
+        config = Path.cwd() / "src/livox_ros_driver2/config" / (model + "_config.json")
+        rospy.set_param("/user_config_path", str(config))
         env = os.environ.copy()
         env.pop("TEST_LIVOX_STREAM", None)
-        if name == "streaming":
-            env["TEST_LIVOX_STREAM"] = "1"
+        if device:
+            env["TEST_LIVOX_STREAM"] = str(device)
+        clouds.clear()
+        motion.clear()
         with process(name, "devel/lib/livox_ros_driver2/livox_driver_offline", env=env) as proc:
             if name == "silent":
                 time.sleep(1)
                 assert not clouds and not motion
             else:
-                wait_for(lambda: len(clouds) > 2 and motion, "mock device")
+                wait_for(lambda: proc.poll() is not None or (len(clouds) > 2 and motion), name)
+                if model == "MID360l" and proc.poll() == 1:
+                    assert "MID360L requires Livox-SDK2 >= 1.5.0" in Path(name + ".log").read_text()
+                    print("PASS old SDK rejects MID360L before device initialization", flush=True)
+                    continue
+                assert proc.poll() is None, name
                 assert motion[-1].linear_acceleration.z == 1
                 for c in list(clouds):
                     assert c.timebase == c.header.stamp.to_nsec() and c.timebase > 0
-                    assert len(c.points) == c.point_num and c.point_num >= 2
-                    assert all(pt.x == (i % 2) + 1 for i, pt in enumerate(c.points))
+                    assert len(c.points) == c.point_num and c.point_num >= 4
+                    assert all(pt.x == (i % 4) + 1 and pt.line == i % lines
+                               for i, pt in enumerate(c.points))
                     assert c.points[1].offset_time == 50000
+                print("PASS", model, "mock point cloud and IMU", flush=True)
             assert proc.poll() is None
             proc.send_signal(signal.SIGINT)
             assert proc.wait(timeout=4) == 0
@@ -160,19 +171,19 @@ def bridge():
     print("PASS bridge rejection, watchdog and recovery", flush=True)
 
 
-def scan(dx=0):
+def scan(dx=0, lines=4):
     msg = CustomMsg()
     msg.header.frame_id = "livox_frame"
     for i in range(1801):
         j = i // 3
         a, b = (j % 20 - 10) * 0.25, (j // 20 % 10 - 5) * 0.3
         x, y, z = ((3., a, b), (a, -3., b), (a, b, -2.))[j // 200 % 3]
-        msg.points.append(CustomPoint(i * 55000, x+dx, y, z, 20, 0, i % 4))
+        msg.points.append(CustomPoint(i * 55000, x+dx, y, z, 20, 0, i % lines))
     msg.point_num = len(msg.points)
     return msg
 
 
-def pipeline(calibration, imu_hz):
+def pipeline(calibration, imu_hz, lines=4):
     result = Path("src/LiDAR_IMU_Init/result/Initialization_result.txt")
     if calibration:
         result.write_text("previous")
@@ -190,7 +201,7 @@ def pipeline(calibration, imu_hz):
     odom = rospy.Subscriber(topic, Odometry, messages.append)
     body = rospy.Subscriber("/cloud_registered_body", PointCloud2,
                             lambda m: bodies.append(m.header.stamp.to_sec()))
-    normal, distant = scan(), scan(30)
+    normal, distant = scan(lines=lines), scan(30, lines)
     start = (pkg, launch) if calibration else ("uav_bringup", "localization.launch")
     with process(pkg, "roslaunch", "--wait", *start) as node, ExitStack() as stack:
         if calibration:
@@ -244,7 +255,7 @@ def pipeline(calibration, imu_hz):
         assert result.read_text() == "previous", "calibration overwrote prior result"
     for t in (imu, lidar, odom, body, *subscriptions):
         t.unregister()
-    print("PASS", pkg, imu_hz, "Hz IMU,", len(messages), "odometry messages", flush=True)
+    print("PASS", pkg, imu_hz, "Hz IMU,", lines, "line IDs,", len(messages), "odometry messages", flush=True)
 
 
 def main():
@@ -272,6 +283,9 @@ def main():
             for hz in (150, 200):
                 pipeline(False, hz)
                 pipeline(True, hz)
+            # MID360L uses line 0 throughout a frame in the official ROS driver.
+            pipeline(False, 150, lines=1)
+            pipeline(True, 150, lines=1)
         finally:
             rospy.signal_shutdown("finished")
 

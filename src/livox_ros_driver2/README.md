@@ -1,13 +1,13 @@
-# livox_ros_driver2（Mid360 / Mid360s ROS1 精简版）
+# livox_ros_driver2（MID360 / MID360S / MID360L ROS1 精简版）
 
-本功能包是 **Livox Mid360 系列激光雷达的 ROS1 驱动**，基于官方 `livox_ros_driver2` 精简而来，移除了 ROS2 相关文件以及非 Mid360 系列型号的配置，保留了 **MID360** 与 **MID360s** 两套完整配置与启动文件。
+本包基于官方 `livox_ros_driver2` 精简而来，提供 MID360 系列的 ROS1 配置与启动文件。MID360L 的配置和启动入口来自官方驱动 1.2.8（`2144554`），增加了本工作空间使用的 `config_file` 参数。
 
 驱动只处理 `lidar_configs` 中配置的 IP。配置缺失、IP 无效、重复配置或 SDK 初始化失败时节点会报错退出。驱动初始化成功后仍需确认有有效的数据流，一键脚本会执行此项检查。
 
 ## 功能说明
 
-- 通过 Livox-SDK2 连接 Livox Mid360 / Mid360s 激光雷达；
-- 发布自定义格式点云话题 `/livox/lidar`（`livox_ros_driver2/CustomMsg`，用于 `FAST_LIO` 和 `LiDAR_IMU_Init`）；
+- 通过 Livox-SDK2 连接 MID360、MID360S 或 MID360L。
+- 发布自定义格式点云话题 `/livox/lidar`（`livox_ros_driver2/CustomMsg`，用于 `FAST_LIO` 和 `LiDAR_IMU_Init`）。
 - 发布雷达内置 IMU 话题 `/livox/imu`（`sensor_msgs/Imu`）。
 
 ## 精简后目录结构
@@ -21,12 +21,15 @@ livox_ros_driver2/
 ├── config/
 │   ├── MID360_config.json                 # Mid360 网络与雷达 IP 配置文件
 │   ├── MID360s_config.json                # Mid360s 网络与雷达 IP 配置文件
+│   ├── MID360l_config.json                # Mid360L 网络与雷达 IP 配置文件
 │   └── display_point_cloud_ROS1.rviz      # RViz 点云可视化配置
 ├── launch_ROS1/
 │   ├── msg_MID360.launch                  # Mid360 CustomMsg 点云发布
 │   ├── msg_MID360s.launch                 # Mid360s CustomMsg 点云发布
+│   ├── msg_MID360l.launch                 # Mid360L CustomMsg 点云发布
 │   ├── rviz_MID360.launch                 # Mid360 PointCloud2 + RViz 测试
-│   └── rviz_MID360s.launch                # Mid360s PointCloud2 + RViz 测试
+│   ├── rviz_MID360s.launch                # Mid360s PointCloud2 + RViz 测试
+│   └── rviz_MID360l.launch                # Mid360L PointCloud2 + RViz 测试
 ├── msg/
 │   ├── CustomMsg.msg
 │   └── CustomPoint.msg
@@ -36,16 +39,9 @@ livox_ros_driver2/
 
 ## 依赖与配置
 
-1. **前置依赖**：需预先编译安装对应雷达型号支持的 `Livox-SDK2`（确保存在 `/usr/local/lib/liblivox_lidar_sdk_static.a`）。
-2. **网络配置**：根据实际使用的雷达型号修改 `config/MID360_config.json` 或 `config/MID360s_config.json`：
-   - 主机 IP（`host_ip` / `*_ip`）：机载电脑/上位机网口 IP（默认 `192.168.1.5`）；
-   - 雷达 IP（`lidar_configs[0].ip`）：雷达静态 IP（通常为 `192.168.1.1XX`，`XX` 为机身 S/N 码后两位）。
-
-## 扩展其他 Livox 新型号（如后续 MID360N）
-
-只要新雷达驱动继续发布 `livox_ros_driver2/CustomMsg` 至 `/livox/lidar`：
-1. 升级安装官网新版 `Livox-SDK2` 并同步更新本 `livox_ros_driver2` 包（及新型号对应的 `config/*.json` 与 `launch_ROS1/*.launch`）；
-2. `FAST_LIO`、`LiDAR_IMU_Init` 与 `VIO` 的 C++ 源码无需改动，只需核对 `scan_line`（线数）并重新标定外参/时间偏移即可。
+1. 按[定位文档](../../docs/localization.md#使用前准备)安装 SDK。MID360L 要求实际链接的 Livox-SDK2 至少为 1.5.0，建议用 1.5.2 构建三款通用的驱动。
+2. 按[型号对照表](../../config/vehicles/README.md)选择网络配置，核对主机网口 IP 和 `lidar_configs[0].ip`。MID360L 的 JSON 键为 `Mid360l`，末尾为小写字母 `l`。
+3. 官方驱动 1.2.8 发布的点云中，MID360 和 MID360S 的 `line` 取值为 0 到 3，MID360L 的 `line` 均为 0。当前 FAST-LIO 和标定程序的 `scan_line=4` 接受这两种编码。更换雷达后重新标定外参与时间偏移。
 
 ## 编译与单独测试
 
@@ -55,12 +51,16 @@ catkin_make
 # 或
 bash src/livox_ros_driver2/build.sh
 
-# 单独启动 Mid360s / Mid360 驱动（CustomMsg 模式）
+# 单独启动一种驱动（CustomMsg 模式）
 source devel/setup.bash
 roslaunch livox_ros_driver2 msg_MID360s.launch
 roslaunch livox_ros_driver2 msg_MID360.launch
+roslaunch livox_ros_driver2 msg_MID360l.launch config_file:="$PWD/config/vehicles/uav_l/lidar.json"
 
 # 桌面环境下单独查看点云
 roslaunch livox_ros_driver2 rviz_MID360s.launch
 roslaunch livox_ros_driver2 rviz_MID360.launch
+roslaunch livox_ros_driver2 rviz_MID360l.launch config_file:="$PWD/config/vehicles/uav_l/lidar.json"
 ```
+
+`rviz_*.launch` 单独发布 PointCloud2 用于查看点云。标定或定位时使用工作空间入口，需要图形界面可加 `--rviz`。不要同时启动两个驱动实例。
