@@ -16,6 +16,10 @@
   </group>
   <arg name="width" default="640"/>
   <arg name="height" default="480"/>
+  <!-- V4L2 采集模式与 ROS 发布上限分开。曝光为 0 时沿用设备的曝光设置。 -->
+  <arg name="fourcc" default="MJPG"/>
+  <arg name="capture_fps" default="30"/>
+  <arg name="exposure_ms" default="0"/>
   <arg name="fps" default="30"/>
 
   <node pkg="uav_cam" type="camera_publisher.py" name="uav_cam_node" required="true" output="screen">
@@ -26,6 +30,9 @@
     <param name="calibration_file" value="$(arg calibration_file)" type="str"/>
     <param name="width" value="$(arg width)"/>
     <param name="height" value="$(arg height)"/>
+    <param name="fourcc" value="$(arg fourcc)" type="str"/>
+    <param name="capture_fps" value="$(arg capture_fps)" type="double"/>
+    <param name="exposure_ms" value="$(arg exposure_ms)" type="double"/>
     <param name="fps" value="$(arg fps)"/>
   </node>
 </launch>
