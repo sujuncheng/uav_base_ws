@@ -21,6 +21,7 @@ class LaunchFixture(unittest.TestCase):
         shutil.copy(source / "scripts/start_livox.sh", self.ws / "scripts")
         shutil.copy(source / "scripts/demo_common.sh", self.ws / "scripts")
         shutil.copy(source / "scripts/vehicle.py", self.ws / "scripts")
+        shutil.copytree(source / "src/uav_bringup/src", self.ws / "src/uav_bringup/src")
         (self.ws / "scripts/check_sensors.py").write_text("import sys; sys.exit(0)\n")
         (self.ws / "scripts/check_inputs.py").write_text("import sys; sys.exit(0)\n")
         (self.ws / "scripts/check_shutdown.py").write_text(
@@ -112,6 +113,8 @@ class Supervisor(LaunchFixture):
         profile = self.ws / ("vehicle " + name)
         subprocess.run(["python3", str(source / "scripts/vehicle.py"), "init",
                         str(profile), "--model", name.lower()], check=True)
+        mavros = profile / "mavros.yaml"
+        mavros.write_text(mavros.read_text().replace("target_system_id: 1", "target_system_id: 42"))
         args = self.args + ["--vehicle", str(profile)]
         self.assertNotEqual(subprocess.call(args, cwd=self.ws, stdout=self.log, timeout=3), 0)
         shutil.copyfile(source / "src/FAST_LIO/config/mid360.yaml", profile / "mapping.yaml")
@@ -122,6 +125,7 @@ class Supervisor(LaunchFixture):
             self.assertIn(str(profile / file), (self.ws / (group + ".args")).read_text())
         self.assertIn(f"msg_{name}.launch", (self.ws / "driver.args").read_text())
         self.assertIn("fcu_url:=fixture", (self.ws / "comm.args").read_text())
+        self.assertIn("tgt_system:=42", (self.ws / "comm.args").read_text())
 
     def test_non_default_model_requires_calibration(self):
         self.finish()

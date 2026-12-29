@@ -1,11 +1,13 @@
 <?xml version="1.0"?>
 <launch>
+  <!-- A selected airframe owns the serial settings. Keep the original standalone CLI. -->
+  <arg name="vehicle" default=""/>
   <arg name="port" default="/dev/ttyUSB0"/>
   <arg name="baud" default="57600"/>
-
-  <!-- Launch rosserial_python bridge to Arduino servo controller -->
-  <node pkg="rosserial_python" type="serial_node.py" name="uav_servo_serial" output="screen">
-    <param name="port" value="$(arg port)"/>
-    <param name="baud" value="$(arg baud)"/>
+  <node pkg="rosserial_python" type="serial_node.py" name="uav_servo_serial"
+        output="screen" clear_params="true">
+    <rosparam if="$(eval arg('vehicle') != '')" command="load" file="$(arg vehicle)/servo/servo.yaml"/>
+    <param if="$(eval arg('vehicle') == '')" name="port" value="$(arg port)" type="str"/>
+    <param if="$(eval arg('vehicle') == '')" name="baud" value="$(arg baud)" type="int"/>
   </node>
 </launch>

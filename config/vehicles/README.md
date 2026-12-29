@@ -23,10 +23,11 @@ MID360L 需要 [Livox-SDK2 ≥ 1.5.0](../../docs/localization.md#使用前准备
 |---|---|
 | `vehicle.yaml` | 型号、飞控串口、标定日期，命令行 `--fcu` 优先 |
 | `lidar.json` | 该型号 SDK 的网络与设备配置，请核对地址 |
-| `mavros.yaml` | 通信与坐标配置 |
+| `mavros.yaml` | `target_system_id`、通信与坐标配置 |
 | `calibration.yaml` | 雷达和 IMU 联合标定输入 |
 | `mapping.yaml` | 建图参数、实测外参与时间偏移 |
 | `control.yaml` | 仅参考控制器使用，省略时读取工作空间默认配置 |
+| `servo/servo.yaml` | 端口、波特率、通道、角度、回执超时和投放口相对位置 |
 | `camera/camera.yaml` | 摄像头、采集和发布频率、曝光、话题、坐标系、棋盘参数 |
 | `camera/intrinsics.yaml` | 本机相机内参与畸变，由相机标定脚本成功后生成 |
 | `camera/extrinsics.yaml` | 相机在机体上的实测安装位姿，留空时不发布相机 TF |
@@ -43,6 +44,26 @@ bash start_px4_LIO.sh --vehicle config/vehicles/uav_01
 `--vehicle` 接受目录绝对路径或相对工作空间根目录的路径。机体数据默认保存至该目录的 `data/fast_lio/` 和 `data/lidar_imu_init/`，包括 `data/lidar_imu_init/result/Initialization_result.txt`。显式设置 `UAV_DATA_DIR` 时优先使用该值，请确保不同机体不会写入同一路径。
 
 `start_physical.sh --vehicle ...` 可加载同一配置和可选控制器。已有 Mid360s 源码配置保持兼容。不使用档案时，Mid360 和 Mid360L 需分别传 `--mid360` 或 `--mid360l`，并在建图时加 `--mapping-config /绝对路径/mapping.yaml`。此时驱动使用源码中的网络配置。换雷达或改变安装位置后请重新标定。
+
+## 飞控连接
+
+`vehicle.yaml` 的 `fcu_url` 指定飞控串口和波特率，`mavros.yaml` 的 `target_system_id` 对应本机 PX4 的 `MAV_SYS_ID`。新建档案默认写入 `1`。旧档案兼容写在 `vehicle.yaml` 的系统 ID，两处都没写时沿用原启动值 `1`。多机部署请逐机核对，任务机号不会改变飞控 ID。两处配置冲突会中止启动。
+
+`start_px4_LIO.sh`、`start_physical.sh` 和标定脚本均将档案中的 ID 传给 `uav_bringup/communication.launch` 的 `tgt_system`。任务包可以用 `uav_bringup.profile.flight_connection(vehicle, mavros)` 解析两个 YAML 字典。`python3 scripts/vehicle.py lio <目录> --with-system-id` 在校验通过后依次输出型号、连接地址和系统 ID，省略该选项仍输出原有两行。
+
+## 舵机档案
+
+新建机体时自动复制[舵机模板](servo.yaml)。已有机体只补建缺少的 `servo/`，不会修改相机、雷达、控制器和飞控配置。无需使用舵机的任务仍可单独启动定位。
+
+```bash
+cd ~/uav_base_ws
+# 仅旧机体尚无 servo/ 时执行
+python3 scripts/vehicle.py init-servo config/vehicles/uav_01
+# 填好 servo/servo.yaml 后离线核对，不连接设备
+python3 scripts/vehicle.py servo config/vehicles/uav_01
+```
+
+`position_flu_m` 填写从飞控原点到投放口中心的实测偏移，单位米，前 X、左 Y、上 Z。`channel` 从 0 起算，`idle_deg` 按实际固件填 3 或 6 个角度。初始空偏移与通道 −1 会阻止任务。闭合和打开角度默认为 90° 和 0°，回执超时以秒为单位。串口打开可能引发控制板复位。详见[舵机串口与固件](../../src/uav_servo/README.md)。
 
 ## 相机档案
 

@@ -7,7 +7,7 @@ core="uav_ctrl;uav_client;uav_demo"
 case "$profile" in
     full) packages="" ;;
     localization) packages="uav_lio_common;livox_ros_driver2;fast_lio;lidar_imu_init;px4_realsense_bridge;uav_bringup" ;;
-    sim) packages="$core;uav_sim;uav_cam;uav_servo" ;;
+    sim) packages="$core;uav_sim;uav_cam;uav_servo;uav_bringup" ;;
     core) packages="$core" ;;
     *) echo "Usage: bash build.sh [localization|full|sim|core]"; exit 2 ;;
 esac

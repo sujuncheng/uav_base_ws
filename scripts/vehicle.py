@@ -9,6 +9,10 @@ import sys
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+# Profile creation also works before catkin_make and without a running ROS graph.
+sys.path.insert(0, str(ROOT / "src/uav_bringup/src"))
+from uav_bringup.profile import flight_connection
+
 # The SDK's JSON keys and the ROS file names use different capitalization.
 MODELS = {"mid360": "MID360", "mid360s": "MID360s", "mid360l": "MID360l"}
 SDK_KEYS = {"mid360": "MID360", "mid360s": "Mid360s", "mid360l": "Mid360l"}
@@ -27,6 +31,17 @@ def initialize_camera(directory):
         "mount_xyz_q: []\n", encoding="utf-8")
 
 
+def initialize_servo(directory):
+    """Add the optional board without changing an existing airframe or device profile."""
+    if not (directory / "vehicle.yaml").is_file():
+        raise ValueError("请指定已有机体目录，缺少 vehicle.yaml")
+    data = (ROOT / "config/vehicles/servo.yaml").read_bytes()
+    servo = directory / "servo"
+    servo.mkdir(exist_ok=False)
+    with (servo / "servo.yaml").open("xb") as output:
+        output.write(data)
+
+
 def initialize(directory, model):
     directory.mkdir(parents=True, exist_ok=False)
     (directory / "vehicle.yaml").write_text(yaml.safe_dump({
@@ -40,12 +55,17 @@ def initialize(directory, model):
         if name == "control.yaml" and not (ROOT / "src" / template).exists():
             continue
         shutil.copyfile(ROOT / "src" / template, directory / name)
+    mavros = directory / "mavros.yaml"
+    if "target_system_id" not in read_yaml(mavros):
+        mavros.write_text("# 按本机 PX4 的 MAV_SYS_ID 填写，机号不会自动写入飞控。\ntarget_system_id: 1\n"
+                          + mavros.read_text())
     # A new vehicle must not silently inherit another airframe's calibration.
     mapping = yaml.safe_load((ROOT / "src/FAST_LIO/config/mid360.yaml").read_text())
     mapping["common"]["time_offset_lidar_to_imu"] = None
     mapping["mapping"].update(extrinsic_R=[], extrinsic_T=[])
     (directory / "mapping.yaml").write_text(yaml.safe_dump(mapping, sort_keys=False))
     initialize_camera(directory)
+    initialize_servo(directory)
 
 
 def read_yaml(path):
@@ -55,19 +75,17 @@ def read_yaml(path):
     return data
 
 
-def check(directory, mode, model=None):
+def check(directory, mode, model=None, *, with_system_id=False):
     config = read_yaml(directory / "vehicle.yaml")
-    actual, fcu = config["model"], config["fcu_url"]
+    actual = config["model"]
     if actual not in MODELS or (model and model != actual):
         raise ValueError("雷达型号与机体配置不一致")
-    if not isinstance(fcu, str) or not fcu.strip() or any(c.isspace() for c in fcu):
-        raise ValueError("无效 fcu_url")
     net = json.loads((directory / "lidar.json").read_text())
     key = SDK_KEYS[actual]
     if (not isinstance(net, dict) or set(SDK_KEYS.values()).intersection(net) != {key}
             or not isinstance(net[key], dict) or not net.get("lidar_configs")):
         raise ValueError("lidar.json 与雷达型号不匹配或没有设备")
-    read_yaml(directory / "mavros.yaml")
+    link = flight_connection(config, read_yaml(directory / "mavros.yaml"))
     if mode == "calib":
         read_yaml(directory / "calibration.yaml")
     else:
@@ -81,14 +99,16 @@ def check(directory, mode, model=None):
             print("[WARN] 机体档案尚未记录标定日期", file=sys.stderr)
         if mode == "platform" and (directory / "control.yaml").exists():
             read_yaml(directory / "control.yaml")
-    return actual, fcu
+    settings = (actual, link["fcu_url"])
+    return settings + (link["target_system_id"],) if with_system_id else settings
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("init", "init-camera", "lio", "calib", "platform"))
+    parser.add_argument("action", choices=("init", "init-camera", "init-servo", "servo", "lio", "calib", "platform"))
     parser.add_argument("directory", type=Path)
     parser.add_argument("--model", choices=MODELS)
+    parser.add_argument("--with-system-id", action="store_true", help="在型号和串口后输出 MAVROS 目标系统 ID")
     args = parser.parse_args()
     if args.action == "init":
         if not args.model:
@@ -96,8 +116,15 @@ def main():
         initialize(args.directory, args.model)
     elif args.action == "init-camera":
         initialize_camera(args.directory)
+    elif args.action == "init-servo":
+        initialize_servo(args.directory)
+    elif args.action == "servo":
+        sys.path.insert(0, str(ROOT / "src/uav_servo/src"))
+        from uav_servo.configuration import load_servo_config
+        servo = load_servo_config(args.directory)
+        print("舵机配置检查通过", servo["port"], servo["baud"], "channel", servo["channel"])
     else:
-        print(*check(args.directory, args.action, args.model), sep="\n")
+        print(*check(args.directory, args.action, args.model, with_system_id=args.with_system_id), sep="\n")
 
 
 if __name__ == "__main__":

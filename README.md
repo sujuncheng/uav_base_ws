@@ -38,7 +38,8 @@ bash start_px4_LIO.sh --vehicle config/vehicles/uav_01   # 使用已配置的机
     src/LiDAR_IMU_Init/        雷达与飞控 IMU 标定
     src/VIO/                   里程计桥接、MAVROS 配置
     src/uav_lio_common/        建图与标定的共用输出路径
-    src/uav_bringup/           通信与定位的独立启动组
+    config/vehicles/           机体档案与相机、舵机配置模板
+    src/uav_bringup/           通信与定位的独立启动组、飞控连接配置读取
     src/uav_client/            赛事任务客户端（C++ / Python）
     src/uav_ctrl/              控制权、目标执行和状态反馈
     src/uav_demo/              C++ / Python 五航点示例
@@ -72,7 +73,7 @@ bash tests/run_offline.sh
 |---|---|---|
 | `bash build.sh localization` | 驱动、标定、建图、桥接、公共头文件和启动组共 6 包 | 只做定位、建图或对接自研控制器 |
 | `bash build.sh full` | 12 包，清除 Catkin 包白名单 | 机载部署、标定、完整回归 |
-| `bash build.sh sim` | core 加 `uav_sim`、`uav_cam`、`uav_servo` | 仿真和外设开发，免编译雷达和标定 |
+| `bash build.sh sim` | core 加 `uav_sim`、`uav_cam`、`uav_servo`、`uav_bringup` | 仿真和外设开发，免编译雷达和标定 |
 | `bash build.sh core` | `uav_ctrl`、`uav_client`、`uav_demo` | 上层任务接口开发 |
 
 精简模式只需按所选包安装依赖。例如核心模式使用 `rosdep install --from-paths src/uav_ctrl src/uav_client src/uav_demo --ignore-src -r -y`。建议一个构建目录使用一种模式。Catkin 会缓存包白名单，切回完整构建请显式运行 `bash build.sh full`，精简构建不会删除旧产物。
@@ -151,5 +152,7 @@ bash start_physical_demo.sh           # 或附加 --py
 | [uav_servo](src/uav_servo/README.md) | `/uav_servo/command` | `/uav_servo/ack`，仅确认固件写入 |
 
 相机可以独立运行。单独调试用 `roslaunch uav_cam camera.launch`，按机体运行用 `bash start_camera.sh --vehicle config/vehicles/uav_01`。在后一条命令末尾加 `--calibrate` 可直接采集[配套 A4 棋盘格](src/uav_cam/calibration/checkerboard_A4_9x6_25mm.pdf)并生成该机体的相机内参。使用前请阅读[建档和标定步骤](src/uav_cam/README.md)。
+
+舵机参数按[机体档案](config/vehicles/README.md#舵机档案)维护。旧机体通过 `python3 scripts/vehicle.py init-servo config/vehicles/uav_01` 补建。确认参数后，`bash start_servo.sh --vehicle config/vehicles/uav_01` 可单独启动串口桥。任务已管理串口时请勿重复启动。
 
 迁移旧任务时，注意默认坐标、时间戳、心跳、暂停恢复及舵机协议均已更新。请勿混用旧版航点节点与新版控制器。

@@ -9,6 +9,29 @@
 
 固件拒绝非法 ID、通道数或 0–180 度范围以外的值。同一 ID 紧邻重复时只对内容完全一致的命令重发确认。仅记忆最近一次命令，设备重启后清空。启动时各通道写入 90 度，通信中断时保持最后输出。任务必须核对实际机构的安全初始值和每通道允许范围。机械到位确认需要额外传感器。
 
+## 按机体调用
+
+[机体建档](../../config/vehicles/README.md#舵机档案)后，只编辑 `config/vehicles/<机体>/servo/servo.yaml`。单独调试前先拆桨、卸载载荷并固定机构，确认没有任务在使用同一串口。开启串口可能触发板端复位和默认 90° 输出。
+
+```bash
+cd ~/uav_base_ws
+python3 scripts/vehicle.py servo config/vehicles/uav_01
+bash start_servo.sh --vehicle config/vehicles/uav_01
+```
+
+`start_servo.sh` 先检查完整配置，再调用 `roslaunch uav_servo servo.launch vehicle:=<机体目录>`。指定机体后，串口和波特率由该档案决定。任务程序可在加载底座环境后复用同一读取函数，调用时不连接设备。
+
+```python
+from uav_servo.configuration import load_servo_config
+
+servo = load_servo_config("~/uav_base_ws/config/vehicles/uav_01")
+print(servo["port"], servo["channel"], servo["position_flu_m"])
+```
+
+## 独立串口测试
+
+不指定机体目录时，原有的 `port`、`baud` 参数仍然可用。
+
 ```bash
 sudo apt install ros-noetic-rosserial-python ros-noetic-rosserial-arduino
 # 通过 rosserial_arduino/make_libraries.py 生成与 Noetic 配套的 ros_lib

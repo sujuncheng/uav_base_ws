@@ -12,7 +12,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from check_target import verify
-from vehicle import MODELS, check, initialize, initialize_camera
+from vehicle import MODELS, check, initialize, initialize_camera, initialize_servo
+from uav_bringup.profile import flight_connection
+from uav_servo.configuration import load_servo_config, validate_servo
 
 SDK_KEYS = {"mid360": "MID360", "mid360s": "Mid360s", "mid360l": "Mid360l"}
 
@@ -33,6 +35,67 @@ class Profiles(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 initialize_camera(directory)
             self.assertEqual((camera / "intrinsics.yaml").read_text(), "specific to this camera")
+
+    def test_servo_profile_creation_legacy_cli_and_serial_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "airframe with spaces"
+            with self.assertRaises(ValueError):
+                initialize_servo(root)
+            initialize(root, "mid360s")
+            path = root / "servo/servo.yaml"
+            self.assertEqual(path.read_bytes(), (ROOT/"config/vehicles/servo.yaml").read_bytes())
+            with self.assertRaisesRegex(ValueError, "position_flu_m"):
+                load_servo_config(root)
+            config = yaml.safe_load(path.read_text())
+            config.update(position_flu_m=[.04, -.03, 0], channel=4, port="/dev/serial/by-id/usb-example",
+                          baud=115200, idle_deg=[90]*6)
+            path.write_text(yaml.safe_dump(config))
+            with self.assertRaises(FileExistsError):
+                initialize_servo(root)
+            self.assertEqual(load_servo_config(root), config)
+            for extra, expected in ((["vehicle:="+str(root)], config),
+                                    (["port:=/dev/ttyUSB8", "baud:=38400"],
+                                     dict(port="/dev/ttyUSB8", baud=38400))):
+                params = yaml.safe_load(subprocess.check_output(
+                    ["roslaunch", "--dump-params", "uav_servo", "servo.launch", *extra], timeout=10))
+                for key, value in expected.items():
+                    self.assertEqual(params["/uav_servo_serial/"+key], value)
+            for key, value in (("port", "simulated"), ("port", "/dev/../tmp/port"), ("channel", 6),
+                               ("idle_deg", [5]*2), ("closed_deg", 0), ("position_flu_m", [0, 1, float("nan")]),
+                               ("baud", True), ("open_deg", 181), ("ack_timeout_s", .0)):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    validate_servo(dict(config, **{key: value}))
+            path.write_text(path.read_text()+"channel: 2\n")
+            with self.assertRaisesRegex(ValueError, "重复"):
+                load_servo_config(root)
+
+    def test_old_profile_can_add_servo_without_touching_camera_or_fcu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"vehicle.yaml").write_text("fcu_url: /dev/ttyS0:115200\n")
+            initialize_camera(root)
+            files = {f: f.read_bytes() for f in root.rglob("*") if f.is_file()}
+            initialize_servo(root)
+            for f, before in files.items():
+                self.assertEqual(f.read_bytes(), before)
+            self.assertTrue((root/"servo/servo.yaml").is_file())
+
+    def test_mavros_connection_preserves_legacy_default_and_rejects_conflicts(self):
+        vehicle = {"fcu_url": "/dev/ttyACM3:921600"}
+        self.assertEqual(flight_connection(vehicle, {})["target_system_id"], 1)
+        self.assertEqual(flight_connection(vehicle, {"target_system_id": 77})["target_system_id"], 77)
+        for bad in (None, True, "1", 0, -1, 256):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                flight_connection(vehicle, {"target_system_id": bad})
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            flight_connection(dict(vehicle, target_system_id=1), {"target_system_id": 77})
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            flight_connection(vehicle, {"fcu_url": "other"})
+        params = yaml.safe_load(subprocess.check_output(
+            ["roslaunch", "--dump-params", "uav_bringup", "communication.launch", "tgt_system:=77",
+             "fcu_url:="+vehicle["fcu_url"]], timeout=10))
+        self.assertEqual(params["/mavros/target_system_id"], 77)
+        self.assertEqual(params["/mavros/fcu_url"], vehicle["fcu_url"])
 
     def test_demo_environment(self):
         fake = Mock()
@@ -100,7 +163,8 @@ class Profiles(unittest.TestCase):
                 self.assertFalse(params["/uav_cam_node/publish_tf"])
                 with self.assertRaises(FileExistsError):
                     initialize(directory, model)
-                self.assertEqual(check(directory, "calib")[0], model)
+                self.assertEqual(check(directory, "calib"), (model, "/dev/ttyACM0:921600"))
+                self.assertEqual(check(directory, "calib", with_system_id=True)[2], 1)
                 with self.assertRaises(ValueError):
                     check(directory, "lio")
                 config = yaml.safe_load((directory / "mapping.yaml").read_text())

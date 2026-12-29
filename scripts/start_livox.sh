@@ -83,14 +83,14 @@ set -u
 if [[ -n "$VEHICLE" ]]; then
     [[ -z "$MAPPING_CONFIG" ]] || { usage; exit 2; }
     VEHICLE="$(cd "$VEHICLE" && pwd -P)" || exit 2
-    args=("$MODE" "$VEHICLE")
+    args=("$MODE" "$VEHICLE" --with-system-id)
     if [[ -n "$MODEL" ]]; then args+=(--model "$MODEL"); fi
     settings="$(python3 scripts/vehicle.py "${args[@]}")" || exit 2
     mapfile -t fields <<<"$settings"
     MODEL="${fields[0]}"
     FCU_URL="${FCU_URL:-${fields[1]}}"
     DRIVER_ARGS+=("config_file:=$VEHICLE/lidar.json")
-    COMM_ARGS+=("mavros_config:=$VEHICLE/mavros.yaml")
+    COMM_ARGS+=("mavros_config:=$VEHICLE/mavros.yaml" "tgt_system:=${fields[2]}")
     if [[ "$MODE" == calib ]]; then
         TARGET+=("config_file:=$VEHICLE/calibration.yaml")
     else
