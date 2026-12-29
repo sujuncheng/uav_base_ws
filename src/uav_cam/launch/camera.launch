@@ -1,38 +1,61 @@
 <?xml version="1.0"?>
 <launch>
-  <arg name="device_id" default="0"/>
-  <arg name="image_topic" default="/usb_cam/image_raw"/>
-  <arg name="frame_id" default="camera_optical_frame"/>
-  <arg name="info_topic" default="/usb_cam/camera_info"/>
+  <!-- 单独启动读包内配置。指定机体后只读该机体的 camera 目录。 -->
+  <arg name="vehicle" default=""/>
+  <!-- Raw preview may use another size. Never attach calibration or publish a mount in this mode. -->
+  <arg name="raw_only" default="false"/>
+  <arg name="config_file" default="$(eval arg('vehicle') + '/camera/camera.yaml' if arg('vehicle') else find('uav_cam') + '/config/camera.yaml')"/>
+  <!-- roslaunch 与节点工作目录不同，传给节点的路径必须指向同一个文件。 -->
+  <arg name="config_path" default="$(eval arg('config_file') if arg('config_file').startswith('/') else env('PWD') + '/' + arg('config_file'))"/>
+  <!-- 未传的命令行参数沿用 YAML。显式指定的 0 和 false 也是有效覆盖值。 -->
+  <arg name="device_id" default=""/>
+  <arg name="width" default=""/>
+  <arg name="height" default=""/>
+  <arg name="fourcc" default=""/>
+  <arg name="capture_fps" default=""/>
+  <arg name="buffer_size" default=""/>
+  <arg name="exposure_ms" default=""/>
+  <arg name="fps" default=""/>
+  <arg name="image_topic" default=""/>
+  <arg name="info_topic" default=""/>
+  <arg name="publish_rectified" default=""/>
+  <arg name="rect_topic" default=""/>
   <arg name="calibration_file" default=""/>
-  <arg name="camera_link" default="camera_link"/>
-  <!-- 仅在提供已测量的 x y z qx qy qz qw 后发布两段 TF -->
+  <arg name="extrinsics_file" default=""/>
+  <arg name="publish_tf" default=""/>
+  <arg name="base_frame" default=""/>
+  <arg name="camera_link" default=""/>
+  <arg name="frame_id" default=""/>
   <arg name="mount_xyz_q" default=""/>
-  <group if="$(eval arg('mount_xyz_q') != '')">
-    <node pkg="tf2_ros" type="static_transform_publisher" name="camera_mount_tf"
-          args="$(arg mount_xyz_q) base_link $(arg camera_link)"/>
-    <node pkg="tf2_ros" type="static_transform_publisher" name="camera_optical_tf"
-          args="0 0 0 -0.5 0.5 -0.5 0.5 $(arg camera_link) $(arg frame_id)"/>
-  </group>
-  <arg name="width" default="640"/>
-  <arg name="height" default="480"/>
-  <!-- V4L2 采集模式与 ROS 发布上限分开。曝光为 0 时沿用设备的曝光设置。 -->
-  <arg name="fourcc" default="MJPG"/>
-  <arg name="capture_fps" default="30"/>
-  <arg name="exposure_ms" default="0"/>
-  <arg name="fps" default="30"/>
 
-  <node pkg="uav_cam" type="camera_publisher.py" name="uav_cam_node" required="true" output="screen">
-    <param name="device_id" value="$(arg device_id)"/>
-    <param name="image_topic" value="$(arg image_topic)"/>
-    <param name="frame_id" value="$(arg frame_id)"/>
-    <param name="info_topic" value="$(arg info_topic)"/>
-    <param name="calibration_file" value="$(arg calibration_file)" type="str"/>
-    <param name="width" value="$(arg width)"/>
-    <param name="height" value="$(arg height)"/>
-    <param name="fourcc" value="$(arg fourcc)" type="str"/>
-    <param name="capture_fps" value="$(arg capture_fps)" type="double"/>
-    <param name="exposure_ms" value="$(arg exposure_ms)" type="double"/>
-    <param name="fps" value="$(arg fps)"/>
+  <node pkg="uav_cam" type="camera_publisher.py" name="uav_cam_node" required="true"
+        clear_params="true" output="screen">
+    <rosparam command="load" file="$(arg config_path)"/>
+    <param name="config_file" value="$(arg config_path)" type="str"/>
+    <param if="$(eval arg('device_id') != '')" name="device_id" value="$(arg device_id)" type="str"/>
+    <param if="$(eval arg('width') != '')" name="width" value="$(arg width)" type="int"/>
+    <param if="$(eval arg('height') != '')" name="height" value="$(arg height)" type="int"/>
+    <param if="$(eval arg('fourcc') != '')" name="fourcc" value="$(arg fourcc)" type="str"/>
+    <param if="$(eval arg('capture_fps') != '')" name="capture_fps" value="$(arg capture_fps)" type="double"/>
+    <param if="$(eval arg('buffer_size') != '')" name="buffer_size" value="$(arg buffer_size)" type="int"/>
+    <param if="$(eval arg('exposure_ms') != '')" name="exposure_ms" value="$(arg exposure_ms)" type="double"/>
+    <param if="$(eval arg('fps') != '')" name="fps" value="$(arg fps)" type="double"/>
+    <param if="$(eval arg('image_topic') != '')" name="image_topic" value="$(arg image_topic)" type="str"/>
+    <param if="$(eval arg('info_topic') != '')" name="info_topic" value="$(arg info_topic)" type="str"/>
+    <param if="$(eval arg('publish_rectified') != '')" name="publish_rectified" value="$(arg publish_rectified)" type="bool"/>
+    <param if="$(eval arg('rect_topic') != '')" name="rect_topic" value="$(arg rect_topic)" type="str"/>
+    <param if="$(eval arg('calibration_file') != '')" name="calibration_file" value="$(arg calibration_file)" type="str"/>
+    <param if="$(eval arg('extrinsics_file') != '')" name="extrinsics_file" value="$(arg extrinsics_file)" type="str"/>
+    <param if="$(eval arg('publish_tf') != '')" name="publish_tf" value="$(arg publish_tf)" type="bool"/>
+    <param if="$(eval arg('base_frame') != '')" name="base_frame" value="$(arg base_frame)" type="str"/>
+    <param if="$(eval arg('camera_link') != '')" name="camera_link" value="$(arg camera_link)" type="str"/>
+    <param if="$(eval arg('frame_id') != '')" name="frame_id" value="$(arg frame_id)" type="str"/>
+    <param if="$(eval arg('mount_xyz_q') != '')" name="mount_xyz_q" value="$(arg mount_xyz_q)" type="str"/>
+    <rosparam if="$(arg raw_only)">
+      calibration_file: ""
+      extrinsics_file: ""
+      publish_rectified: false
+      publish_tf: false
+    </rosparam>
   </node>
 </launch>

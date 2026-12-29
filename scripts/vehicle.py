@@ -14,6 +14,19 @@ MODELS = {"mid360": "MID360", "mid360s": "MID360s", "mid360l": "MID360l"}
 SDK_KEYS = {"mid360": "MID360", "mid360s": "Mid360s", "mid360l": "Mid360l"}
 
 
+def initialize_camera(directory):
+    """Add an independent camera profile without inheriting measured values."""
+    if not (directory / "vehicle.yaml").is_file():
+        raise ValueError("请指定已有机体目录，缺少 vehicle.yaml")
+    camera = directory / "camera"
+    camera.mkdir(exist_ok=False)
+    shutil.copyfile(ROOT / "config/vehicles/camera.yaml", camera / "camera.yaml")
+    (camera / "extrinsics.yaml").write_text(
+        "# camera_link 在 base_frame 中的位姿 [x, y, z, qx, qy, qz, qw]，平移单位米。\n"
+        "# 留空时不发布相机 TF。请填写本机实测值。\n"
+        "mount_xyz_q: []\n", encoding="utf-8")
+
+
 def initialize(directory, model):
     directory.mkdir(parents=True, exist_ok=False)
     (directory / "vehicle.yaml").write_text(yaml.safe_dump({
@@ -32,6 +45,7 @@ def initialize(directory, model):
     mapping["common"]["time_offset_lidar_to_imu"] = None
     mapping["mapping"].update(extrinsic_R=[], extrinsic_T=[])
     (directory / "mapping.yaml").write_text(yaml.safe_dump(mapping, sort_keys=False))
+    initialize_camera(directory)
 
 
 def read_yaml(path):
@@ -72,7 +86,7 @@ def check(directory, mode, model=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("init", "lio", "calib", "platform"))
+    parser.add_argument("action", choices=("init", "init-camera", "lio", "calib", "platform"))
     parser.add_argument("directory", type=Path)
     parser.add_argument("--model", choices=MODELS)
     args = parser.parse_args()
@@ -80,6 +94,8 @@ def main():
         if not args.model:
             parser.error("init requires --model")
         initialize(args.directory, args.model)
+    elif args.action == "init-camera":
+        initialize_camera(args.directory)
     else:
         print(*check(args.directory, args.action, args.model), sep="\n")
 

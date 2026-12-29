@@ -1,0 +1,27 @@
+# 单独调试的默认值。机体档案有独立的 camera.yaml。
+device_id: 0
+width: 640
+height: 480
+fourcc: MJPG
+capture_fps: 30
+buffer_size: 2
+exposure_ms: 0             # 0 沿用相机设置，正数为手动曝光时间
+fps: 30                    # ROS 发布上限
+image_topic: /usb_cam/image_raw
+info_topic: /usb_cam/camera_info
+publish_rectified: false   # 需要匹配当前分辨率的内参
+rect_topic: /usb_cam/image_rect
+
+calibration_file: auto     # 同目录 intrinsics.yaml
+extrinsics_file: auto      # 同目录 extrinsics.yaml
+publish_tf: true           # 仅提供实测 mount_xyz_q 后发布
+base_frame: base_link
+camera_link: camera_link
+frame_id: camera_optical_frame
+
+checkerboard:
+  columns: 9               # 内角点数
+  rows: 6
+  square_mm: 25.0
+  samples: 20
+  max_rms_px: 1.0

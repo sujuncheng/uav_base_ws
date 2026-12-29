@@ -24,9 +24,12 @@ MID360L 需要 [Livox-SDK2 ≥ 1.5.0](../../docs/localization.md#使用前准备
 | `vehicle.yaml` | 型号、飞控串口、标定日期，命令行 `--fcu` 优先 |
 | `lidar.json` | 该型号 SDK 的网络与设备配置，请核对地址 |
 | `mavros.yaml` | 通信与坐标配置 |
-| `calibration.yaml` | 标定流程输入 |
+| `calibration.yaml` | 雷达和 IMU 联合标定输入 |
 | `mapping.yaml` | 建图参数、实测外参与时间偏移 |
 | `control.yaml` | 仅参考控制器使用，省略时读取工作空间默认配置 |
+| `camera/camera.yaml` | 摄像头、采集和发布频率、曝光、话题、坐标系、棋盘参数 |
+| `camera/intrinsics.yaml` | 本机相机内参与畸变，由相机标定脚本成功后生成 |
+| `camera/extrinsics.yaml` | 相机在机体上的实测安装位姿，留空时不发布相机 TF |
 
 先核对硬件与网络。新目录的旋转、平移、时间偏移刻意留空。使用已核实的本机标定或按[标定说明](../../docs/localization.md)完成采集。将精标定值写入本机 `mapping.yaml`，并在 `vehicle.yaml` 记录日期。标定结果不会自动套用到建图配置。
 
@@ -40,3 +43,20 @@ bash start_px4_LIO.sh --vehicle config/vehicles/uav_01
 `--vehicle` 接受目录绝对路径或相对工作空间根目录的路径。机体数据默认保存至该目录的 `data/fast_lio/` 和 `data/lidar_imu_init/`，包括 `data/lidar_imu_init/result/Initialization_result.txt`。显式设置 `UAV_DATA_DIR` 时优先使用该值，请确保不同机体不会写入同一路径。
 
 `start_physical.sh --vehicle ...` 可加载同一配置和可选控制器。已有 Mid360s 源码配置保持兼容。不使用档案时，Mid360 和 Mid360L 需分别传 `--mid360` 或 `--mid360l`，并在建图时加 `--mapping-config /绝对路径/mapping.yaml`。此时驱动使用源码中的网络配置。换雷达或改变安装位置后请重新标定。
+
+## 相机档案
+
+新建机体时会复制[相机模板](camera.yaml)，默认 1920×1080、MJPG、采集 30 fps、发布上限 20 Hz，保留设备曝光模式。之后只编辑该机体的 `camera/`。旧档案用 `init-camera` 补齐，已存在的目录不会被覆盖。定位和飞控入口保持独立，无摄像头也可使用。
+
+```bash
+# 仅已有且尚无 camera 目录的机体需要运行
+python3 scripts/vehicle.py init-camera config/vehicles/uav_01
+
+# 停止相机发布节点后再标定。图形桌面可加 --preview
+bash start_camera.sh --vehicle config/vehicles/uav_01 --calibrate
+
+# 成功后自动读取该机体的内参
+bash start_camera.sh --vehicle config/vehicles/uav_01
+```
+
+使用[配套 A4 棋盘格](../../src/uav_cam/calibration/checkerboard_A4_9x6_25mm.pdf)，按实际大小打印。详见[相机标定和安装外参](../../src/uav_cam/README.md)。单独执行 `roslaunch uav_cam camera.launch` 时使用包内配置。

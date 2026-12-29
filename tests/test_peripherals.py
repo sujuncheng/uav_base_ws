@@ -8,6 +8,7 @@ from unittest.mock import Mock, call, patch
 import numpy as np
 import yaml
 from std_msgs.msg import Int32
+from uav_cam import capture as camera_capture
 from uav_servo import console
 
 spec = importlib.util.spec_from_file_location(
@@ -51,8 +52,9 @@ class Devices(unittest.TestCase):
     def test_single_frame(self):
         image, info = Mock(), Mock()
         with patch.object(camera, "rospy") as ros, patch.object(camera.cv2, "VideoCapture") as capture:
-            params = {"~device_id": "0", "~fps": 20, "~capture_fps": 30, "~width": 1920, "~height": 1080}
-            ros.get_param.side_effect = params.get
+            ros.get_param.return_value = {"device_id": "0", "fps": 20, "capture_fps": 30,
+                                          "width": 1920, "height": 1080}
+            ros.resolve_name.side_effect = lambda name: name
             ros.Publisher.side_effect = [image, info]
             ros.is_shutdown.side_effect = [False, False, True, True, True]
             cap = capture.return_value = fake_camera()
@@ -85,6 +87,20 @@ class Devices(unittest.TestCase):
             self.assertEqual(cap.get(cv.CAP_PROP_AUTO_EXPOSURE), 3)
             cap.release.assert_called_once()
 
+    def test_reject_mismatched_calibration_before_publishing(self):
+        calibration = camera.CameraInfo(width=640, height=480, K=[500, 0, 320, 0, 500, 240, 0, 0, 1])
+        with patch.object(camera, "rospy") as ros, patch.object(camera, "load_info", return_value=calibration), \
+                patch.object(cv, "VideoCapture") as capture:
+            ros.get_param.return_value = {"device_id": 0, "width": 1920, "height": 1080}
+            ros.resolve_name.side_effect = lambda name: name
+            ros.is_shutdown.return_value = False
+            cap = capture.return_value = fake_camera()
+            cap.read.return_value = (True, np.zeros((1080, 1920, 3), dtype=np.uint8))
+            with self.assertRaisesRegex(ValueError, "does not match calibration"):
+                camera.main()
+            ros.Publisher.return_value.publish.assert_not_called()
+            cap.release.assert_called_once()
+
     def test_exposure_rejected_by_camera(self):
         cap = fake_camera()
         set_property = cap.set.side_effect
@@ -94,7 +110,7 @@ class Devices(unittest.TestCase):
 
         cap.set.side_effect = reject_30_ms
         with self.assertRaisesRegex(ValueError, "rejected"):
-            with camera.camera_exposure(cap, 30):
+            with camera_capture.camera_exposure(cap, 30):
                 self.fail("Manual exposure was not applied")
         self.assertEqual(cap.get(cv.CAP_PROP_AUTO_EXPOSURE), 3)
         self.assertEqual(cap.get(cv.CAP_PROP_EXPOSURE), 313)
@@ -103,7 +119,7 @@ class Devices(unittest.TestCase):
         cap = fake_camera()
         reported = {cv.CAP_PROP_FPS: 30, cv.CAP_PROP_FOURCC: cv.VideoWriter_fourcc(*"YUYV")}
         cap.get.side_effect = reported.__getitem__
-        with patch.object(cv, "VideoCapture", return_value=cap), patch.object(camera, "rospy") as ros:
+        with patch.object(cv, "VideoCapture", return_value=cap), patch.object(camera_capture, "rospy") as ros:
             with camera.open_camera(0, 640, 480, 20, "MJPG", 0):
                 self.assertEqual(ros.logwarn.call_count, 2)
                 self.assertEqual(ros.logwarn.call_args_list[0].args[-1], "YUYV")

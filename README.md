@@ -145,7 +145,9 @@ bash start_physical_demo.sh           # 或附加 --py
 |---|---|---|
 | [uav_ctrl](src/uav_ctrl/README.md) | `cmd_pose`、`goal_heartbeat`、`cmd_vel`、`hover`、`resume`、`land` | `ready`、`state`、`arrived` 和四种目标回执，统一前缀 `/uav_ctrl/` |
 | [uav_demo](src/uav_demo/README.md) | 控制器状态及回执 | 航点、心跳、降落请求 |
-| [uav_cam](src/uav_cam/README.md) | OpenCV 采集设备、可选标定及外参 | `/usb_cam/image_raw`、`/usb_cam/camera_info` |
+| [uav_cam](src/uav_cam/README.md) | 相机档案、单目标定和安装外参 | `/usb_cam/image_raw`、`/usb_cam/camera_info`，可选 `/usb_cam/image_rect` |
 | [uav_servo](src/uav_servo/README.md) | `/uav_servo/command` | `/uav_servo/ack`，仅确认固件写入 |
+
+相机可以独立运行。单独调试用 `roslaunch uav_cam camera.launch`，按机体运行用 `bash start_camera.sh --vehicle config/vehicles/uav_01`。在后一条命令末尾加 `--calibrate` 可直接采集[配套 A4 棋盘格](src/uav_cam/calibration/checkerboard_A4_9x6_25mm.pdf)并生成该机体的相机内参。使用前请阅读[建档和标定步骤](src/uav_cam/README.md)。
 
 迁移旧任务时，注意默认坐标、时间戳、心跳、暂停恢复及舵机协议均已更新。请勿混用旧版航点节点与新版控制器。

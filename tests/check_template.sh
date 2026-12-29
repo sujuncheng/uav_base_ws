@@ -36,11 +36,14 @@ catkin_make install -j4
     test -s install/share/uav_sim/launch/sim.launch
     test -s install/share/uav_sim/worlds/empty.world
     roslaunch --nodes uav_cam camera.launch
+    test -s install/share/uav_cam/calibration/checkerboard_A4_9x6_25mm.pdf
+    rosrun uav_cam calibrate_camera.py --help >/dev/null
     roslaunch --nodes uav_servo servo.launch
     roslaunch --nodes uav_ctrl ctrl.launch
     roslaunch --nodes uav_demo waypoint_cpp.launch
     roslaunch --nodes uav_demo waypoint_py.launch
     python3 tests/test_peripherals.py
+    python3 tests/test_camera_calibration.py
     python3 tests/test_profiles.py
 )
 python3 tests/test_supervisor.py

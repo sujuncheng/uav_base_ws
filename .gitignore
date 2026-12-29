@@ -1,5 +1,7 @@
 # Local per-airframe calibration and generated data
 /config/vehicles/*/
+/src/uav_cam/config/intrinsics.yaml*
+/src/uav_cam/config/extrinsics.yaml
 
 # Catkin build outputs
 build/

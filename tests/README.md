@@ -21,6 +21,8 @@
 
 `tests/test_peripherals.py` 使用合成图像、临时标定和模拟回执。固件须另外使用 Arduino Servo 和 Noetic rosserial 生成的 ros_lib 分别编译。上述检查不验证真实传感器外参、机械动作或现场飞行表现。
 
+加载工作空间后运行 `python3 tests/test_camera_calibration.py`。测试从合成棋盘照片求解相机内参，检查停稳计时、逐帧重投影误差、剔除异常视角后补拍、YAML 读回、去畸变、重复视角、失败时保护已有文件和外参校验。无需连接相机。实机采集、A4 打印比例与安装位姿仍需按[相机说明](../src/uav_cam/README.md)核对。
+
 `python3 tests/test_profiles.py` 校验 MID360、MID360S、MID360L 的档案隔离、SDK 型号键和 launch 参数传递，并检查示例拒绝不匹配的目标环境。不同网络命名空间仍共享本工作空间的文件锁，运行完整回归时请关闭同一工作空间的其他仿真。
 
 `python3 tests/test_supervisor.py` 在临时目录中用替身进程检查启动互斥、控制器存活时的退出保护、驱动与建图退出后保留通信、通信退出时清理。故障测试的模拟服务会故意拒绝请求，预期终态可为 `LAND_FAILED`，只验证软件状态机，未验证实际飞行结果。

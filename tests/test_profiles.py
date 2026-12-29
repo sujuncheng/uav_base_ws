@@ -12,12 +12,28 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from check_target import verify
-from vehicle import MODELS, check, initialize
+from vehicle import MODELS, check, initialize, initialize_camera
 
 SDK_KEYS = {"mid360": "MID360", "mid360s": "Mid360s", "mid360l": "Mid360l"}
 
 
 class Profiles(unittest.TestCase):
+    def test_add_camera_without_replacing_existing_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "existing vehicle"
+            directory.mkdir()
+            with self.assertRaises(ValueError):
+                initialize_camera(directory)
+            original = directory / "vehicle.yaml"
+            original.write_text("model: mid360l\n")
+            initialize_camera(directory)
+            camera = directory / "camera"
+            self.assertEqual(original.read_text(), "model: mid360l\n")
+            (camera / "intrinsics.yaml").write_text("specific to this camera")
+            with self.assertRaises(FileExistsError):
+                initialize_camera(directory)
+            self.assertEqual((camera / "intrinsics.yaml").read_text(), "specific to this camera")
+
     def test_demo_environment(self):
         fake = Mock()
         fake.hasParam.return_value = True
@@ -72,6 +88,16 @@ class Profiles(unittest.TestCase):
             with self.subTest(model=model), tempfile.TemporaryDirectory() as tmp:
                 directory = Path(tmp) / "local profile"
                 initialize(directory, model)
+                camera = directory / "camera"
+                self.assertFalse((camera / "intrinsics.yaml").exists())
+                self.assertEqual(yaml.safe_load((camera / "extrinsics.yaml").read_text())["mount_xyz_q"], [])
+                params = yaml.safe_load(subprocess.check_output([
+                    "roslaunch", "--dump-params", "uav_cam", "camera.launch", f"vehicle:={directory}",
+                    "fps:=12", "publish_tf:=false", "exposure_ms:=0"], timeout=10))
+                self.assertEqual(params["/uav_cam_node/config_file"], str(camera / "camera.yaml"))
+                self.assertEqual(params["/uav_cam_node/width"], 1920)
+                self.assertEqual(params["/uav_cam_node/fps"], 12)
+                self.assertFalse(params["/uav_cam_node/publish_tf"])
                 with self.assertRaises(FileExistsError):
                     initialize(directory, model)
                 self.assertEqual(check(directory, "calib")[0], model)
