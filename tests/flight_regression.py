@@ -68,7 +68,7 @@ def emit(_):
     if case == "sim_session":
         clock.publish(Clock(clock=now))
     if state_on:
-        state = State(connected=True, armed=armed, mode=mode)
+        state = State(connected=connected, armed=armed, mode=mode)
         state.header.stamp = now
         state_pub.publish(state)
     if not pose_on:
@@ -79,7 +79,7 @@ def emit(_):
     pose.pose.orientation.w = 1
     pose.pose.position.x = 0.4
     pose_pub.publish(pose)
-    if odom_on and case != "platform":
+    if odom_on and not platform_case:
         odom = Odometry(child_frame_id="body")
         odom.header.stamp = pose.header.stamp
         odom.header.frame_id = "camera_init"
@@ -122,18 +122,20 @@ if [name for _, name in socket.if_nameindex()] != ["lo"] or os.environ["ROS_MAST
     raise RuntimeError("Requires isolated loopback. Use tests/run_ros_tests.sh")
 case = sys.argv[1]
 rospy.init_node("regression")
-mode = "POSCTL" if case == "authority" else "OFFBOARD"
+platform_case = case in ("platform", "platform_idle")
+mode = "POSCTL" if case in ("authority", "platform_idle") else "OFFBOARD"
 state_on, odom_on = True, case != "no_odom"
-armed, pose_on = True, True
+connected, armed, pose_on = True, case != "platform_idle", True
 inject = True
-real_bridge = case in ("bridge_variance", "bridge_reject", "bridge_exit", "platform")
+real_bridge = platform_case or case in ("bridge_variance", "bridge_reject", "bridge_exit")
 bad_cov = False
 health, readiness, outputs = [], [], []
 arm_calls = []
 phase = ""
 lag = 4 if case == "freshness" else 0
 goals, points, requested, modes = [], [], [], []
-state_pub = pub("/mavros/state", State)
+# A new subscriber to the platform's MAVROS status can receive a cached value.
+state_pub = rospy.Publisher("/mavros/state", State, queue_size=2, latch=platform_case)
 pose_pub = pub("/mavros/local_position/pose", PoseStamped)
 odom_pub = pub("/Odometry", Odometry)
 if not real_bridge:
@@ -241,9 +243,14 @@ elif case.startswith(("reject_", "stale_", "slow_cpp", "slow_py")):
             mission = run("roslaunch", "uav_demo", launch, "config_file:=" + str(path))
             mission.wait(timeout=6)
             assert not goals and not rospy.get_param("/waypoint_demo/waypoints", [])
-elif case == "platform":
+elif platform_case:
     from platform_fixture import run_platform
-    run_platform(run, wait_for, lambda: phase, goals, outputs, requested)
+
+    def set_fcu_state(*, stream=True, link=True, is_armed=False):
+        global state_on, connected, armed
+        state_on, connected, armed = stream, link, is_armed
+
+    run_platform(run, wait_for, lambda: phase, goals, outputs, requested, case, set_fcu_state)
 elif case in ("bridge_variance", "bridge_unpaired"):
     if real_bridge:
         reports = []

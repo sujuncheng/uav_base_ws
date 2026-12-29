@@ -165,20 +165,64 @@ LIVOX_LOG="${LOG_DIR}/${MODE}_livox_${TIMESTAMP}.log"
 
 PIDS=()
 PROTECT_COMM=false
+CTRL_PID=""
+STOPPING=false
 
-# After localization has started, never tear down a live controller's transport.
-# On an unavailable Master, fail conservatively.
-stop_requested() {
+# Never signal an unrelated controller by ROS name or a recycled process ID.
+owns_controller() {
+    [[ -n "$CTRL_PID" ]] && kill -0 "$CTRL_PID" 2>/dev/null &&
+        grep -qx "$CTRL_PID" <<<"$(jobs -p)"
+}
+
+stop_platform_controller() {
+    echo "[INFO] 正在确认飞控已上锁..."
+    if ! timeout -k 1 6 python3 scripts/check_shutdown.py; then
+        echo "[WARN] 保留控制器和通信。确认飞控连接正常且已上锁后，请再按 Ctrl+C。"
+        return 1
+    fi
+    # roslaunch handles TERM by gracefully stopping its own ROS nodes. Keep
+    # localization and MAVROS available until the launcher has finished.
+    if owns_controller; then
+        echo "[INFO] 已确认飞控上锁，正在停止本次启动的 /uav_ctrl_node..."
+        kill -TERM "$CTRL_PID" 2>/dev/null || true
+        local i
+        for ((i=0; i<200; i++)); do
+            kill -0 "$CTRL_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        if owns_controller; then
+            echo "[WARN] 控制器启动器尚未退出，保留定位和通信。请检查控制器日志。"
+            return 1
+        fi
+        wait "$CTRL_PID" 2>/dev/null || true
+    fi
+    CTRL_PID=""
+}
+
+can_stop() {
     local nodes
     if [[ "$PROTECT_COMM" == true ]] && kill -0 "$MAVROS_PID" 2>/dev/null; then
-        if pgrep -x uav_ctrl_node >/dev/null ||
-           ! nodes="$(timeout 3 rosnode list 2>/dev/null)" ||
+        # Only an explicit Ctrl+C in the platform terminal owns this shutdown.
+        if [[ "$MODE" == platform && "$1" == 130 && -n "$CTRL_PID" ]]; then
+            stop_platform_controller || return 1
+        fi
+        # Keep the existing protection for external controllers, terminal
+        # disconnects, and an unavailable Master.
+        if owns_controller || pgrep -x uav_ctrl_node >/dev/null ||
+           ! nodes="$(timeout -k 1 3 rosnode list 2>/dev/null)" ||
            grep -qx '/uav_ctrl_node' <<<"$nodes"; then
             echo "[WARN] 控制器仍在运行或无法核实状态，保留通信。请先确认飞控状态并结束控制器。"
-            return
+            return 1
         fi
     fi
-    exit "$1"
+    return 0
+}
+
+stop_requested() {
+    [[ "$STOPPING" == false ]] || return 0
+    STOPPING=true
+    if can_stop "$1"; then exit "$1"; fi
+    STOPPING=false
 }
 
 stop_localization() {
@@ -286,7 +330,7 @@ if [[ "$MODE" != calib ]]; then PROTECT_COMM=true; fi
 if [[ "$MODE" == platform ]]; then
     # shellcheck source=scripts/demo_common.sh
     source scripts/demo_common.sh || exit 1
-    if start_controller physical config; then
+    if start_controller physical config platform; then
         echo "[INFO] 基础平台已启动，未发送航点。任务由独立终端启动。"
     else
         echo "[ERROR] 控制器未确认启动。保留基础服务供排查，未启动任何任务。"
@@ -299,7 +343,12 @@ while :; do
     for pid in "${PIDS[@]}"; do
         if ! kill -0 "$pid" 2>/dev/null; then
             if [[ "$MODE" == calib ]]; then exit 1; fi
-            echo "[ERROR] 驱动、桥接或建图已退出。保留 MAVROS 与 ROS Master，确认控制器已停止后按 Ctrl+C 退出。"
+            echo "[ERROR] 驱动、桥接或建图已退出。保留 MAVROS 与 ROS Master。"
+            if [[ "$MODE" == platform ]]; then
+                echo "[INFO] 飞控上锁后按 Ctrl+C，关闭本次启动的控制器和通信。"
+            else
+                echo "[INFO] 确认独立控制器已停止后按 Ctrl+C 退出。"
+            fi
             stop_localization
             while kill -0 "$MAVROS_PID" 2>/dev/null; do wait "$MAVROS_PID"; done
             exit 1

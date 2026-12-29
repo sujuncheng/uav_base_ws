@@ -9,7 +9,7 @@ import time
 import unittest
 
 
-class Supervisor(unittest.TestCase):
+class LaunchFixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -17,14 +17,27 @@ class Supervisor(unittest.TestCase):
         for sub in ("scripts", "devel", "bin"):
             (self.ws / sub).mkdir()
         source = Path(__file__).resolve().parents[1]
+        shutil.copy(source / "start_physical.sh", self.ws)
         shutil.copy(source / "scripts/start_livox.sh", self.ws / "scripts")
+        shutil.copy(source / "scripts/demo_common.sh", self.ws / "scripts")
         shutil.copy(source / "scripts/vehicle.py", self.ws / "scripts")
         (self.ws / "scripts/check_sensors.py").write_text("import sys; sys.exit(0)\n")
+        (self.ws / "scripts/check_inputs.py").write_text("import sys; sys.exit(0)\n")
+        (self.ws / "scripts/check_shutdown.py").write_text(
+            'from pathlib import Path\nPath("checked").touch()\n'
+            'raise SystemExit(1 if Path("unsafe").exists() else 0)\n')
         (self.ws / "devel/setup.bash").write_text('export PATH="$PWD/bin"\n')
         for cmd in ("flock", "mkdir", "timeout", "grep", "seq", "date", "setsid", "sleep",
                     "python3", "tail"):
             (self.ws / "bin" / cmd).symlink_to(shutil.which(cmd))
-        self.stub("rosnode", 'if [[ -f controller ]]; then echo /uav_ctrl_node; fi')
+        self.stub("rosnode", """
+if [[ "$1" == kill ]]; then echo "$*" > unexpected-kill; exit 1; fi
+if [[ -f controller || ( -f ctrl.pid && ! -f ctrl.stopped ) ]]; then
+    echo /uav_ctrl_node
+elif [[ "$1" == ping ]]; then
+    exit 1
+fi
+""")
         self.stub("pgrep", "exit 1")
         self.stub("rosservice", 'echo /mavros/set_message_interval; echo "success: True"')
         self.stub("roslaunch", """
@@ -33,19 +46,22 @@ case "$*" in
     *livox_ros_driver2*) group=driver ;;
     *localization.launch*) group=lio ;;
     *livox_mid360.launch*) group=calib ;;
+    *"uav_ctrl ctrl.launch"*) group=ctrl ;;
     *) exit 2 ;;
 esac
-trap 'echo TERM > "$group.stopped"; exit 0' TERM
+stop_launch() {
+    if [[ "$group" == ctrl ]]; then sleep 0.2; fi
+    echo "$group" >> stop-order
+    echo TERM > "$group.stopped"
+    exit 0
+}
+trap stop_launch TERM
 echo "$*" > "$group.args"
 echo "$$" > "$group.pid"
 while :; do sleep 0.05; done
 """)
         self.log = (self.ws / "events").open("w")
         self.addCleanup(self.log.close)
-        self.args = ["bash", "scripts/start_livox.sh", "lio", "--fcu", "fixture"]
-        self.proc = subprocess.Popen(self.args, cwd=self.ws, stdout=self.log, stderr=subprocess.STDOUT)
-        self.addCleanup(self.finish)
-        self.wait_for("lio.pid")
 
     def stub(self, name, code):
         path = self.ws / "bin" / name
@@ -64,6 +80,15 @@ while :; do sleep 0.05; done
         if self.proc.poll() is None:
             self.proc.terminate()
             self.proc.wait(timeout=6)
+
+
+class Supervisor(LaunchFixture):
+    def setUp(self):
+        super().setUp()
+        self.args = ["bash", "scripts/start_livox.sh", "lio", "--fcu", "fixture"]
+        self.proc = subprocess.Popen(self.args, cwd=self.ws, stdout=self.log, stderr=subprocess.STDOUT)
+        self.addCleanup(self.finish)
+        self.wait_for("lio.pid")
 
     def fault(self, group, sibling):
         # Simulate a required node ending its launch group.
@@ -134,6 +159,79 @@ while :; do sleep 0.05; done
         self.assertNotEqual(self.proc.wait(timeout=4), 0)
         self.assertTrue((self.ws / "lio.stopped").exists())
         self.assertTrue((self.ws / "driver.stopped").exists())
+
+
+class Platform(LaunchFixture):
+    def setUp(self):
+        super().setUp()
+        source = Path(__file__).resolve().parents[1]
+        profile = self.ws / "config/vehicles/uav_360"
+        subprocess.run(["python3", str(source / "scripts/vehicle.py"), "init", str(profile),
+                        "--model", "mid360"], check=True)
+        (profile / "vehicle.yaml").write_text("model: mid360\nfcu_url: fixture\n")
+        shutil.copyfile(source / "src/FAST_LIO/config/mid360.yaml", profile / "mapping.yaml")
+        self.proc = subprocess.Popen(["bash", "start_physical.sh", "--vehicle", "config/vehicles/uav_360"],
+                                     cwd=self.ws, stdout=self.log, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+        self.addCleanup(self.close_platform)
+        self.wait_log("基础平台已启动")
+
+    def wait_log(self, text, count=1):
+        for _ in range(150):
+            if (self.ws / "events").read_text().count(text) >= count:
+                return
+            if self.proc.poll() is not None:
+                break
+            time.sleep(0.05)
+        self.fail((self.ws / "events").read_text())
+
+    def close_platform(self):
+        (self.ws / "unsafe").unlink(missing_ok=True)
+        (self.ws / "controller").unlink(missing_ok=True)
+        if self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGINT)
+            self.proc.wait(timeout=7)
+
+    def interrupt(self):
+        # Match a terminal Ctrl+C, including its foreground process group.
+        os.killpg(self.proc.pid, signal.SIGINT)
+
+    def test_disarmed_interrupt_stops_controller_before_transport(self):
+        self.assertIn("uav_360/control.yaml", (self.ws / "ctrl.args").read_text())
+        self.interrupt()
+        self.assertEqual(self.proc.wait(timeout=7), 130)
+        self.assertTrue((self.ws / "checked").exists())
+        self.assertFalse((self.ws / "unexpected-kill").exists())
+        order = (self.ws / "stop-order").read_text().splitlines()
+        self.assertEqual(order[0], "ctrl")
+        self.assertCountEqual(order[1:-1], ["driver", "lio"])
+        self.assertEqual(order[-1], "comm")
+        for name in ("launch", "controller"):
+            subprocess.run(["flock", "-n", "logs/" + name + ".lock", "true"], cwd=self.ws, check=True)
+
+    def test_protected_interrupt_and_retry(self):
+        (self.ws / "unsafe").touch()
+        self.interrupt()
+        self.wait_log("保留控制器和通信")
+        self.assertFalse((self.ws / "stop-order").exists())
+        (self.ws / "unsafe").unlink()
+        self.interrupt()
+        self.assertEqual(self.proc.wait(timeout=7), 130)
+
+    def test_no_implicit_stop_or_killing_a_replacement(self):
+        self.proc.send_signal(signal.SIGHUP)
+        self.wait_log("保留通信")
+        self.proc.terminate()
+        self.wait_log("保留通信", 2)
+        self.assertFalse((self.ws / "checked").exists())
+        self.assertFalse((self.ws / "stop-order").exists())
+        os.kill(int((self.ws / "ctrl.pid").read_text()), signal.SIGTERM)
+        self.wait_for("ctrl.stopped")
+        (self.ws / "controller").touch()
+        self.interrupt()
+        self.wait_log("保留通信", 3)
+        self.assertFalse((self.ws / "comm.stopped").exists())
+        self.assertFalse((self.ws / "unexpected-kill").exists())
 
 
 if __name__ == "__main__":
