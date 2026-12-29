@@ -39,6 +39,7 @@ enum class State {
   PAUSED,
   POSE_CTRL,
   VEL_CTRL,
+  POSE_REF,
   LANDING,
   LAND_FAILED,
   LANDED,
@@ -61,6 +62,8 @@ const char* stateName(State state) {
       return "HOVER";
     case State::POSE_CTRL:
       return "POSE_CTRL";
+    case State::POSE_REF:
+      return "POSE_REF";
     case State::VEL_CTRL:
       return "VEL_CTRL";
     case State::LANDING:
@@ -102,6 +105,7 @@ class UavBaseController {
 
     // 面向业务层的标准 ROS 接口（零自定义 msg）
     cmd_pose_sub_ = nh_.subscribe("/uav_ctrl/cmd_pose", 1, &UavBaseController::cmdPoseCb, this);
+    ref_sub_ = nh_.subscribe("/uav_ctrl/cmd_pose_ref", 1, &UavBaseController::poseRefCb, this);
     cmd_vel_sub_ = nh_.subscribe("/uav_ctrl/cmd_vel", 1, &UavBaseController::cmdVelCb, this);
     land_srv_server_ = nh_.advertiseService("/uav_ctrl/land", &UavBaseController::onLandSrv, this);
     hover_srv_server_ = nh_.advertiseService("/uav_ctrl/hover", &UavBaseController::onHoverSrv, this);
@@ -132,7 +136,7 @@ class UavBaseController {
           finish(State::LINK_LOST);
         else if (waiting())
           transition(State::WAIT_FCU);
-        pose_ = odom_ = forwarded_ = paired_ = healthy_ = state_ = speed_ = Sample{};
+        pose_ = odom_ = forwarded_ = paired_ = healthy_ = state_ = speed_ = ref_ = Sample{};
         unmatched_.clear();
         degraded_ = false;
         last_cmd_stamp_ = ros::Time();
@@ -246,7 +250,7 @@ class UavBaseController {
 
   bool active() const {
     return fsm_ == State::PAUSED || fsm_ == State::HOVER || fsm_ == State::POSE_CTRL ||
-           fsm_ == State::VEL_CTRL;
+           fsm_ == State::VEL_CTRL || fsm_ == State::POSE_REF;
   }
   bool waiting() const {
     return fsm_ == State::WAIT_FCU || fsm_ == State::PRE_OFFBOARD || fsm_ == State::WAIT_OFFBOARD;
@@ -432,7 +436,8 @@ class UavBaseController {
     auto msg = event.getMessage();
     auto stamp = msg->header.stamp;
     if (!stamp.isZero() && stamp == active_goal_stamp_) return;  // 同一目标幂等
-    if (!canCommand() || !freshCommand(stamp, pose_cmd_timeout_) || fsm_ == State::VEL_CTRL ||
+    if (!canCommand() || !freshCommand(stamp, pose_cmd_timeout_) ||
+        fsm_ == State::VEL_CTRL || fsm_ == State::POSE_REF ||
         (fsm_ == State::POSE_CTRL && (owner_ != event.getPublisherName() || !reached_))) {
       rejectGoal(stamp, "busy, inactive or stale");
       return;
@@ -473,9 +478,41 @@ class UavBaseController {
     receipt(accepted_pub_, stamp);
     ROS_INFO("[uav_ctrl] Accepted cmd_pose -> goal=(%.2f, %.2f, %.2f)", gx, gy, gz);
   }
+  // Streaming map positions are distinct from acknowledged, discrete cmd_pose goals.
+  // A zero quaternion on this topic only releases heading control (zero yaw rate).
+  double referenceTTL() const { return std::min(0.30, pose_timeout_); }
+
+  void poseRefCb(const PoseEvent& event) {
+    const auto& msg = *event.getMessage();
+    const auto& p = msg.pose.position;
+    const auto& q = msg.pose.orientation;
+    const auto& cur = cur_pose_.pose.position;
+    const bool free_yaw = q.x == 0 && q.y == 0 && q.z == 0 && q.w == 0;
+    const bool yaw_only = q.x == 0 && q.y == 0 && std::abs(q.z*q.z + q.w*q.w - 1.) < 1e-3;
+    const bool owns_stream = fsm_ == State::POSE_REF && event.getPublisherName() == owner_ &&
+                             ref_.remaining(referenceTTL()) > 0;
+    if (!canCommand() || (fsm_ != State::HOVER && !owns_stream) || msg.header.frame_id != "map" ||
+        !freshCommand(msg.header.stamp, referenceTTL()) || !isPoseFinite(msg.pose) ||
+        (!free_yaw && !yaw_only) || !geofence_.contains(p.x, p.y, p.z) ||
+        std::hypot(std::hypot(p.x - cur.x, p.y - cur.y), p.z - cur.z) > max_carrot_dist_ ||
+        !ref_.accept(msg.header.stamp, referenceTTL(), skew_)) {
+      ROS_WARN_THROTTLE(1, "[uav_ctrl] Rejected position reference: authority, time, frame or bounds");
+      return;
+    }
+    if (fsm_ == State::HOVER) lockCurrentAsHover();
+    owner_ = event.getPublisherName();
+    last_cmd_stamp_ = msg.header.stamp;
+    goal_x_ = p.x;
+    goal_y_ = p.y;
+    goal_z_ = p.z;
+    ref_yaw_ = !free_yaw;
+    if (ref_yaw_) goal_yaw_ = quatToYaw(q);
+    transition(State::POSE_REF);
+  }
+
   void cmdVelCb(const VelEvent& event) {
     auto msg = event.getMessage();
-    if (!canCommand() || fsm_ == State::POSE_CTRL ||
+    if (!canCommand() || fsm_ == State::POSE_CTRL || fsm_ == State::POSE_REF ||
         (fsm_ == State::VEL_CTRL && owner_ != event.getPublisherName()) || !isTwistFinite(msg->twist) ||
         !isValidVelFrameId(msg->header.frame_id) || !freshCommand(msg->header.stamp, vel_cmd_timeout_)) {
       ROS_WARN_THROTTLE(2, "[uav_ctrl] Rejected velocity: inactive, busy, invalid or stale");
@@ -537,20 +574,24 @@ class UavBaseController {
     return true;
   }
 
-  void publishPosVelYaw(double x, double y, double z, double vx, double vy, double vz, double yaw_rad) {
+  void publishPosVelYaw(double x, double y, double z, double vx, double vy, double vz, double yaw_rad,
+                        bool use_yaw = true) {
     mavros_msgs::PositionTarget msg;
     msg.header.stamp = ros::Time::now();
     msg.header.frame_id = "map";
     msg.coordinate_frame = mavros_msgs::PositionTarget::FRAME_LOCAL_NED;
     msg.type_mask = mavros_msgs::PositionTarget::IGNORE_AFX | mavros_msgs::PositionTarget::IGNORE_AFY |
-                    mavros_msgs::PositionTarget::IGNORE_AFZ | mavros_msgs::PositionTarget::IGNORE_YAW_RATE;
+                    mavros_msgs::PositionTarget::IGNORE_AFZ |
+                    (use_yaw ? mavros_msgs::PositionTarget::IGNORE_YAW_RATE
+                             : mavros_msgs::PositionTarget::IGNORE_YAW);
     msg.position.x = x;
     msg.position.y = y;
     msg.position.z = z;
     msg.velocity.x = vx;
     msg.velocity.y = vy;
     msg.velocity.z = vz;
-    msg.yaw = yaw_rad;
+    msg.yaw = use_yaw ? yaw_rad : 0.0;
+    msg.yaw_rate = 0.0;
     setpoint_pub_.publish(msg);
   }
 
@@ -676,6 +717,27 @@ class UavBaseController {
     }
   }
 
+  void stepReference(double dt) {
+    if (ref_.remaining(referenceTTL()) <= 0 || degraded_) {
+      ROS_WARN("[uav_ctrl] Position reference expired or degraded. Holding current position.");
+      hover();
+      hold();
+      return;
+    }
+    const auto& p = cur_pose_.pose.position;
+    // The caller already generates the trajectory. Bound reference movement
+    // independently here and never forward raw velocity or acceleration inputs.
+    const auto res = stepCarrotPosition(p.x, p.y, p.z, cmd_x_, cmd_y_, cmd_z_,
+                                        goal_x_, goal_y_, goal_z_, cruise_speed_xy_,
+                                        cruise_speed_z_, max_carrot_dist_, dt);
+    cmd_x_ = res.cmd_x;
+    cmd_y_ = res.cmd_y;
+    cmd_z_ = res.cmd_z;
+    cmd_yaw_ = ref_yaw_ ? stepYawSmooth(cmd_yaw_, goal_yaw_, max_yaw_rate_, dt)
+                        : quatToYaw(cur_pose_.pose.orientation);
+    publishPosVelYaw(cmd_x_, cmd_y_, cmd_z_, 0, 0, 0, cmd_yaw_, ref_yaw_);
+  }
+
   void stepPosition(double dt) {
     if (heartbeat_timeout_ > 0 && (ros::SteadyTime::now() - last_heartbeat_).toSec() > heartbeat_timeout_) {
       ROS_WARN("[uav_ctrl] Goal owner heartbeat lost. Cancelling.");
@@ -727,6 +789,8 @@ class UavBaseController {
       stepLanding();
     } else if (fsm_ == State::POSE_CTRL) {
       stepPosition(dt);
+    } else if (fsm_ == State::POSE_REF) {
+      stepReference(dt);
     } else if (fsm_ == State::VEL_CTRL && vel_cmd_.remaining(vel_cmd_timeout_) > 0) {
       publishVelYawRate(vel_vx_, vel_vy_, vel_vz_, vel_yaw_rate_, vel_body_frame_);
     } else if (active()) {
@@ -743,7 +807,7 @@ class UavBaseController {
   ros::Publisher setpoint_pub_;
   ros::ServiceClient param_srv_;
 
-  ros::Subscriber cmd_pose_sub_;
+  ros::Subscriber cmd_pose_sub_, ref_sub_;
   ros::Subscriber cmd_vel_sub_;
   ros::ServiceServer land_srv_server_;
   ros::ServiceServer hover_srv_server_, resume_srv_server_;
@@ -793,7 +857,8 @@ class UavBaseController {
   bool degraded_ = false;
   double max_variance_ = 0.1;
   ros::Publisher bridge_delay_pub_;
-  Sample state_, pose_, odom_, forwarded_, speed_, vel_cmd_;
+  Sample state_, pose_, odom_, forwarded_, speed_, vel_cmd_, ref_;
+  bool ref_yaw_ = true;
   mavros_msgs::State fcu_state_;
   geometry_msgs::PoseStamped cur_pose_;
   double actual_speed_ = 0;

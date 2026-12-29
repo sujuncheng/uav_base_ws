@@ -35,6 +35,7 @@ roslaunch uav_ctrl ctrl.launch if_physical:=true
 | `bridge_delay` | 发布 std_msgs/Float64，匹配到同一采样时戳时报告转发回调相对原始回调的到达时间差，单位秒。回调顺序颠倒时为负，不能用它推断飞控融合延迟 |
 | `cmd_pose` | 订阅 geometry_msgs/PoseStamped | 时间戳兼作目标 ID。默认 1 秒有效，必须晚于上一条已接收指令。重复当前 ID 不重置进度 |
 | `goal_heartbeat` | 订阅 std_msgs/Time | 同一发布节点以 10 Hz 发送当前目标的原始 stamp。默认 1 秒无心跳会取消并保持当前位置，设为 0 可关闭该监测 |
+| `cmd_pose_ref` | 订阅 geometry_msgs/PoseStamped | 连续 `map` 位置参考，独立状态 `POSE_REF`。要求从 HOVER 接入，自动检查来源、时戳、围栏和领先距离。停止刷新后在当前位置悬停 |
 | `cmd_vel` | 订阅 geometry_msgs/TwistStamped | 新鲜的线速度和 angular.z。XY 按向量限幅，默认 0.8 m/s。指令默认 0.5 秒失效，失效后保持当前位置 |
 | `hover` | std_srvs/Trigger | 取消执行并锁定 PAUSED。拒绝后续位置和速度指令 |
 | `resume` | std_srvs/Trigger | 满足权限与定位条件时回到 HOVER，等待新目标。不会恢复旧目标 |
@@ -44,16 +45,22 @@ roslaunch uav_ctrl ctrl.launch if_physical:=true
 | `cancelled_stamp`、`reached_stamp` | 发布 std_msgs/Time | 未完成目标被取消，或本次目标已达到过稳定条件。回执会重复发送，按 ID 匹配和去重 |
 | `arrived` | 发布 std_msgs/Bool | 当前持续稳定状态。位置、偏航或速度超限会撤销，不能将旧的到点事件当成当前稳定状态 |
 
-默认 `map` 及空帧均使用定位启动时的固定前左上坐标。显式 `takeoff` 才读取 relative_xy、relative_z、relative_yaw。命令的全零四元数表示采用初次切入时的航向。输入定位四元数必须有效。机体速度用 `base_link`，兼容 `body` 仅表示同一 FLU 命令约定，不查询 TF。世界速度用 `map`。本节点不做传感器外参校准。
+默认 `map` 及空帧均使用定位启动时的固定前左上坐标。显式 `takeoff` 才读取 relative_xy、relative_z、relative_yaw。`cmd_pose` 的全零四元数表示采用初次切入时的航向。输入定位四元数必须有效。机体速度用 `base_link`，兼容 `body` 仅表示同一 FLU 命令约定，不查询 TF。世界速度用 `map`。本节点不做传感器外参校准。
 
 同一时间只允许一个指令源。当前航点到达后可由原节点发送下一航点。不同源或位置与速度之间交接请先 hover、停止旧发布者、resume，再发送新指令。节点名用于防止协作时误抢权，不提供网络身份认证。
+
+### 连续位置参考
+
+使用 `cmd_pose_ref` 时，由任务持续发送位置参考，典型频率 20 Hz。控制器在 HOVER 接受首条合格指令，进入 `POSE_REF` 后只接受同一发布节点。指令必须使用 `map`、有效的递增时间戳、有限且位于围栏内的 XYZ，距实测位置不得超过 `max_carrot_dist`。控制器另外按巡航速度和最大偏航速度限制参考点的推进，输出 XYZ 位置与零速度前馈。
+
+该接口仅接受纯航向单位四元数或全零四元数。**仅在 `cmd_pose_ref` 上，全零表示不指定偏航角、发送零偏航角速度。** 此约定和普通航点不同。连续位置参考不用航点回执与心跳，业务节点根据 `state`、`ready`、实测位姿和速度判断状态。参考超时取 0.30 秒和 `pose_timeout` 的较小值。断流时控制器锁定当前位置，仍在飞行的任务应结束本次引导，不能自行恢复旧轨迹。普通位置航点、连续位置参考、速度指令三种接口互斥。正常交接需先暂停，确认 PAUSED，再恢复至 HOVER。
 
 ## 故障和终态
 
 | 情况 | 行为 |
 |---|---|
 | WAIT_FCU → PRE_OFFBOARD → WAIT_OFFBOARD | 连续检查定位、围栏和状态，失效则重新等待。只有已解锁且处于 OFFBOARD 才进入 HOVER |
-| HOVER / POSE_CTRL / VEL_CTRL / PAUSED | 退出 OFFBOARD 优先让权。定位超时或已经越界且仍持有控制权时进入 LANDING。位姿无效时不继续生成位置目标 |
+| HOVER / POSE_CTRL / POSE_REF / VEL_CTRL / PAUSED | 退出 OFFBOARD 优先让权。定位超时或已经越界且仍持有控制权时进入 LANDING。位姿无效时不继续生成位置目标 |
 | LANDING | 尝试降落服务，被拒时才尝试 AUTO.LAND。未确认时最多再请求三轮。进入 AUTO.LAND 后停止发送设定点和重复服务 |
 | LAND_FAILED | 请求仍未确认，需飞手处理。保留监控，有有效位姿且仍在 OFFBOARD 时保持位置。不会自行继续航线 |
 | RELEASED / LINK_LOST | 飞手或飞控接管、状态失效。撤销授权，停止输出，不自动重新切换或解锁 |
