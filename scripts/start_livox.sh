@@ -331,7 +331,7 @@ if [[ "$MODE" == platform ]]; then
     # shellcheck source=scripts/demo_common.sh
     source scripts/demo_common.sh || exit 1
     if start_controller physical config platform; then
-        echo "[INFO] 基础平台已启动，未发送航点。任务由独立终端启动。"
+        echo "[INFO] 基础平台已启动，未发送航点。等待上层任务。"
     else
         echo "[ERROR] 控制器未确认启动。保留基础服务供排查，未启动任何任务。"
     fi

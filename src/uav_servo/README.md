@@ -28,6 +28,10 @@ servo = load_servo_config("~/uav_base_ws/config/vehicles/uav_01")
 print(servo["port"], servo["channel"], servo["position_flu_m"])
 ```
 
+## 仿真档案
+
+[config/simulation.yaml](config/simulation.yaml) 只供上层 SITL 使用，与各机体档案隔离。用 `validate_servo(config, simulated=True)` 检查。仿真端口必须为 `simulated`，实机读取函数会拒绝该值。仿真示例用 3 路、0 号通道和 145° 打开角，不代表实机机构的方向和限位。
+
 ## 独立串口测试
 
 不指定机体目录时，原有的 `port`、`baud` 参数仍然可用。

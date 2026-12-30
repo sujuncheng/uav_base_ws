@@ -20,6 +20,15 @@ SDK_KEYS = {"mid360": "MID360", "mid360s": "Mid360s", "mid360l": "Mid360l"}
 
 
 class Profiles(unittest.TestCase):
+    def test_simulated_servo_is_never_a_physical_serial_profile(self):
+        path = ROOT / "src/uav_servo/config/simulation.yaml"
+        config = yaml.safe_load(path.read_text())
+        self.assertEqual(validate_servo(config, simulated=True)["port"], "simulated")
+        with self.assertRaisesRegex(ValueError, "port"):
+            validate_servo(config)
+        with self.assertRaisesRegex(ValueError, "simulated"):
+            validate_servo(dict(config, port="/dev/ttyUSB0"), simulated=True)
+
     def test_add_camera_without_replacing_existing_configuration(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp) / "existing vehicle"

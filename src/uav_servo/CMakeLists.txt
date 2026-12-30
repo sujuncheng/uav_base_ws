@@ -15,6 +15,6 @@ catkin_install_python(PROGRAMS
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 
-install(DIRECTORY launch firmware
+install(DIRECTORY launch firmware config
   DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}
 )
