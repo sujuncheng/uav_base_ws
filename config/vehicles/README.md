@@ -27,7 +27,7 @@ MID360L 需要 [Livox-SDK2 ≥ 1.5.0](../../docs/localization.md#使用前准备
 | `calibration.yaml` | 雷达和 IMU 联合标定输入 |
 | `mapping.yaml` | 建图参数、实测外参与时间偏移 |
 | `control.yaml` | 仅参考控制器使用，省略时读取工作空间默认配置 |
-| `servo/servo.yaml` | 端口、波特率、通道、角度、回执超时和投放口相对位置 |
+| `servo/servo.yaml` | 仅串口设备路径 `port` 和波特率 `baud` |
 | `camera/camera.yaml` | 摄像头、采集和发布频率、曝光、话题、坐标系、棋盘参数 |
 | `camera/intrinsics.yaml` | 本机相机内参与畸变，由相机标定脚本成功后生成 |
 | `camera/extrinsics.yaml` | 相机在机体上的实测安装位姿，留空时不发布相机 TF |
@@ -63,7 +63,9 @@ python3 scripts/vehicle.py init-servo config/vehicles/uav_01
 python3 scripts/vehicle.py servo config/vehicles/uav_01
 ```
 
-`position_flu_m` 填写从飞控原点到投放口中心的实测偏移，单位米，前 X、左 Y、上 Z。`channel` 从 0 起算，`idle_deg` 按实际固件填 3 或 6 个角度。初始空偏移与通道 −1 会阻止任务。闭合和打开角度默认为 90° 和 0°，回执超时以秒为单位。串口打开可能引发控制板复位。详见[舵机串口与固件](../../src/uav_servo/README.md)。
+机体舵机档案只允许 `port` 和 `baud`。任务在自己的工作空间管理使用哪些通道、各路空闲角、开合角、机构相对飞控的三轴偏移和动作时序。相同机体更换任务时无需改动串口档案。
+
+迁移旧档案时先把 `channel`、`idle_deg`、`closed_deg`、`open_deg`、`position_flu_m` 和 `ack_timeout_s` 等字段转存到对应的任务配置，再从机体舵机档案中移除。只保留实际使用的端口和波特率。串口打开可能引发控制板复位。详见[舵机串口与固件](../../src/uav_servo/README.md)。
 
 ## 相机档案
 

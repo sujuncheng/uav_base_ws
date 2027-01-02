@@ -53,11 +53,8 @@ class Profiles(unittest.TestCase):
             initialize(root, "mid360s")
             path = root / "servo/servo.yaml"
             self.assertEqual(path.read_bytes(), (ROOT/"config/vehicles/servo.yaml").read_bytes())
-            with self.assertRaisesRegex(ValueError, "position_flu_m"):
-                load_servo_config(root)
-            config = yaml.safe_load(path.read_text())
-            config.update(position_flu_m=[.04, -.03, 0], channel=4, port="/dev/serial/by-id/usb-example",
-                          baud=115200, idle_deg=[90]*6)
+            self.assertEqual(load_servo_config(root), dict(port="/dev/ttyUSB0", baud=57600))
+            config = dict(port="/dev/serial/by-id/usb-example", baud=115200)
             path.write_text(yaml.safe_dump(config))
             with self.assertRaises(FileExistsError):
                 initialize_servo(root)
@@ -67,14 +64,13 @@ class Profiles(unittest.TestCase):
                                      dict(port="/dev/ttyUSB8", baud=38400))):
                 params = yaml.safe_load(subprocess.check_output(
                     ["roslaunch", "--dump-params", "uav_servo", "servo.launch", *extra], timeout=10))
-                for key, value in expected.items():
-                    self.assertEqual(params["/uav_servo_serial/"+key], value)
+                self.assertEqual(params, {"/uav_servo_serial/"+key: value for key, value in expected.items()})
             for key, value in (("port", "simulated"), ("port", "/dev/../tmp/port"), ("channel", 6),
                                ("idle_deg", [5]*2), ("closed_deg", 0), ("position_flu_m", [0, 1, float("nan")]),
-                               ("baud", True), ("open_deg", 181), ("ack_timeout_s", .0)):
+                               ("baud", True), ("baud", 0), ("baud", 2000001), ("open_deg", 145), ("ack_timeout_s", 1.)):
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     validate_servo(dict(config, **{key: value}))
-            path.write_text(path.read_text()+"channel: 2\n")
+            path.write_text(path.read_text()+"baud: 57600\n")
             with self.assertRaisesRegex(ValueError, "重复"):
                 load_servo_config(root)
 

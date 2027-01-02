@@ -153,6 +153,6 @@ bash start_physical_demo.sh           # 或附加 --py
 
 相机可以独立运行。单独调试用 `roslaunch uav_cam camera.launch`，按机体运行用 `bash start_camera.sh --vehicle config/vehicles/uav_01`。在后一条命令末尾加 `--calibrate` 可直接采集[配套 A4 棋盘格](src/uav_cam/calibration/checkerboard_A4_9x6_25mm.pdf)并生成该机体的相机内参。使用前请阅读[建档和标定步骤](src/uav_cam/README.md)。
 
-舵机参数按[机体档案](config/vehicles/README.md#舵机档案)维护。旧机体通过 `python3 scripts/vehicle.py init-servo config/vehicles/uav_01` 补建。确认参数后，`bash start_servo.sh --vehicle config/vehicles/uav_01` 可单独启动串口桥。任务已管理串口时请勿重复启动。
+舵机的串口和波特率按[机体档案](config/vehicles/README.md#舵机档案)维护。旧机体通过 `python3 scripts/vehicle.py init-servo config/vehicles/uav_01` 补建。确认参数后，`bash start_servo.sh --vehicle config/vehicles/uav_01` 可单独启动串口桥。任务已管理串口时请勿重复启动。机构通道、开合角、三轴安装偏移和回执超时由各任务工作空间管理。
 
 迁移旧任务时，注意默认坐标、时间戳、心跳、暂停恢复及舵机协议均已更新。请勿混用旧版航点节点与新版控制器。

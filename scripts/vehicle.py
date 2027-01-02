@@ -122,7 +122,7 @@ def main():
         sys.path.insert(0, str(ROOT / "src/uav_servo/src"))
         from uav_servo.configuration import load_servo_config
         servo = load_servo_config(args.directory)
-        print("舵机配置检查通过", servo["port"], servo["baud"], "channel", servo["channel"])
+        print("舵机配置检查通过", servo["port"], servo["baud"])
     else:
         print(*check(args.directory, args.action, args.model, with_system_id=args.with_system_id), sep="\n")
 

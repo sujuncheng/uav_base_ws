@@ -19,18 +19,20 @@ python3 scripts/vehicle.py servo config/vehicles/uav_01
 bash start_servo.sh --vehicle config/vehicles/uav_01
 ```
 
-`start_servo.sh` 先检查完整配置，再调用 `roslaunch uav_servo servo.launch vehicle:=<机体目录>`。指定机体后，串口和波特率由该档案决定。任务程序可在加载底座环境后复用同一读取函数，调用时不连接设备。
+`start_servo.sh` 先检查串口档案，再调用 `roslaunch uav_servo servo.launch vehicle:=<机体目录>`。指定机体后，串口和波特率由该档案决定。任务程序可在加载底座环境后复用同一读取函数，调用时不连接设备。
 
 ```python
 from uav_servo.configuration import load_servo_config
 
 servo = load_servo_config("~/uav_base_ws/config/vehicles/uav_01")
-print(servo["port"], servo["channel"], servo["position_flu_m"])
+print(servo["port"], servo["baud"])
 ```
+
+底座只配置 `port` 和 `baud`。上层任务在自己的配置文件中维护通道分配、空闲角、闭合角、打开角、相对飞控原点的安装偏移和回执超时。迁移旧档案时请先转存这些字段，再从底座的 `servo.yaml` 移除。固件协议、上电行为与串口测试命令保持不变。
 
 ## 仿真档案
 
-[config/simulation.yaml](config/simulation.yaml) 只供上层 SITL 使用，与各机体档案隔离。用 `validate_servo(config, simulated=True)` 检查。仿真端口必须为 `simulated`，实机读取函数会拒绝该值。仿真示例用 3 路、0 号通道和 145° 打开角，不代表实机机构的方向和限位。
+[config/simulation.yaml](config/simulation.yaml) 只提供仿真串口标识和波特率。用 `validate_servo(config, simulated=True)` 检查。仿真端口必须为 `simulated`，实机读取函数会拒绝该值。模拟机构的通道和动作参数也由各任务定义。
 
 ## 独立串口测试
 

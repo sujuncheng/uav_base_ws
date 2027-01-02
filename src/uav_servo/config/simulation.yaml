@@ -1,9 +1,3 @@
-# SITL 专用。端口标识不能作为实机串口使用，所有角度为仿真示例。
+# 仿真串口标识，禁止用于实机。虚拟机构参数由各任务定义。
 port: simulated
 baud: 57600
-position_flu_m: [0.0, 0.0, 0.0]
-channel: 0
-idle_deg: [90, 90, 90]
-closed_deg: 90
-open_deg: 145
-ack_timeout_s: 1.5
