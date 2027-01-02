@@ -8,6 +8,9 @@
 |---|---|
 | freshness | 过期定位不能就绪，旧速度被丢弃，水平合速限幅，速度流停止后回到 HOVER，FCU 状态失效后撤销权限 |
 | authority | POSCTL 不允许降落，RPC 在途接管后不会继续切 AUTO.LAND |
+| touchdown_ok、touchdown_reject | 高处误报落地、近地静止但未确认落地均不得锁桨。普通锁桨仅发一次，等待 armed=false，拒绝时不重试 |
+| touchdown_loss、touchdown_takeover | 篡改落点不能为原下降续期，断流暂停。飞手接管后不再下降或锁桨 |
+| touchdown_native、touchdown_early_lock | 飞控先行锁桨时也要有落地证据，空中锁桨不得判作任务成功 |
 | sim_session | 预热中定位断流不能自动启动，正常降落后保持终态，无二次解锁 |
 | hover_cpp、hover_py | 在偏移位置切入时按 map 控制。主动悬停取消任务、不同节点不可替当前目标请求降落。恢复不续飞，任务被杀后心跳失效 |
 | reject_cpp、reject_py | 模拟已到点但降落请求被拒，两个任务均非零退出 |

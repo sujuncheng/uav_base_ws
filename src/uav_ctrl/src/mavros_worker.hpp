@@ -15,7 +15,7 @@ namespace uav_ctrl {
 // 撤销不能撤回已发出的 RPC，但会阻止排队请求及降落回退。
 class MavrosWorker {
  public:
-  enum class Task { NONE, OFFBOARD, ARM, LAND };
+  enum class Task { NONE, OFFBOARD, ARM, DISARM, LAND };
   explicit MavrosWorker(ros::NodeHandle& nh)
       : arm_(nh.serviceClient<mavros_msgs::CommandBool>("/mavros/cmd/arming")),
         mode_(nh.serviceClient<mavros_msgs::SetMode>("/mavros/set_mode")),
@@ -60,6 +60,20 @@ class MavrosWorker {
   void execute(Task task, uint64_t generation) {
     const ros::Duration timeout(0.4);
     if (!valid(generation)) return;
+    if (task == Task::DISARM) {
+      // Normal MAV_CMD_COMPONENT_ARM_DISARM only. Never retry an ambiguous RPC.
+      mavros_msgs::CommandBool srv;
+      srv.request.value = false;
+      if (!arm_.waitForExistence(timeout) || !valid(generation)) {
+        ROS_WARN("[uav_ctrl] Disarm authorization expired or MAVROS unavailable");
+        return;
+      }
+      if (!arm_.call(srv) || !srv.response.success)
+        ROS_ERROR("[uav_ctrl] Normal disarm rejected or unconfirmed. Check FCU; no forced disarm.");
+      else
+        ROS_INFO("[uav_ctrl] Disarm accepted, waiting for FCU armed=false.");
+      return;
+    }
     if (task == Task::ARM) {
       mavros_msgs::CommandBool srv;
       srv.request.value = true;

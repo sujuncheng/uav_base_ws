@@ -1,6 +1,7 @@
 // 飞行执行节点。所有状态变更都在 spinOnce 所在的主线程完成。
 #include <geometry_msgs/PoseStamped.h>
 #include <geometry_msgs/TwistStamped.h>
+#include <mavros_msgs/ExtendedState.h>
 #include <mavros_msgs/ParamSet.h>
 #include <mavros_msgs/PositionTarget.h>
 #include <mavros_msgs/State.h>
@@ -19,6 +20,7 @@
 #include <string>
 
 #include "freshness.hpp"
+#include "touchdown.hpp"
 #include "mavros_worker.hpp"
 #include "uav_ctrl/uav_ctrl_math.hpp"
 
@@ -40,6 +42,7 @@ enum class State {
   POSE_CTRL,
   VEL_CTRL,
   POSE_REF,
+  TOUCHDOWN,
   LANDING,
   LAND_FAILED,
   LANDED,
@@ -66,6 +69,8 @@ const char* stateName(State state) {
       return "POSE_REF";
     case State::VEL_CTRL:
       return "VEL_CTRL";
+    case State::TOUCHDOWN:
+      return "TOUCHDOWN";
     case State::LANDING:
       return "LANDING";
     case State::LAND_FAILED:
@@ -106,6 +111,8 @@ class UavBaseController {
     // 面向业务层的标准 ROS 接口（零自定义 msg）
     cmd_pose_sub_ = nh_.subscribe("/uav_ctrl/cmd_pose", 1, &UavBaseController::cmdPoseCb, this);
     ref_sub_ = nh_.subscribe("/uav_ctrl/cmd_pose_ref", 1, &UavBaseController::poseRefCb, this);
+    touchdown_sub_ = nh_.subscribe("/uav_ctrl/cmd_touchdown", 1, &UavBaseController::touchdownCb, this);
+    extended_sub_ = nh_.subscribe("/mavros/extended_state", 5, &UavBaseController::extendedCb, this);
     cmd_vel_sub_ = nh_.subscribe("/uav_ctrl/cmd_vel", 1, &UavBaseController::cmdVelCb, this);
     land_srv_server_ = nh_.advertiseService("/uav_ctrl/land", &UavBaseController::onLandSrv, this);
     hover_srv_server_ = nh_.advertiseService("/uav_ctrl/hover", &UavBaseController::onHoverSrv, this);
@@ -136,7 +143,7 @@ class UavBaseController {
           finish(State::LINK_LOST);
         else if (waiting())
           transition(State::WAIT_FCU);
-        pose_ = odom_ = forwarded_ = paired_ = healthy_ = state_ = speed_ = ref_ = Sample{};
+        pose_ = odom_ = forwarded_ = paired_ = healthy_ = state_ = speed_ = ref_ = extended_ = touchdown_ref_ = Sample{};
         unmatched_.clear();
         degraded_ = false;
         last_cmd_stamp_ = ros::Time();
@@ -166,6 +173,11 @@ class UavBaseController {
     pnh_.param("max_vel_cmd_xy", max_vel_cmd_xy_, 0.8);
     pnh_.param("max_vel_cmd_z", max_vel_cmd_z_, 0.4);
     pnh_.param("vel_cmd_timeout", vel_cmd_timeout_, 0.5);
+    pnh_.param("touchdown_speed_mps", touchdown_speed_, .14);
+    pnh_.param("touchdown_contact_mps", touchdown_contact_speed_, .30);
+    if (!(touchdown_speed_ >= .05 && touchdown_speed_ <= .30 &&
+          touchdown_contact_speed_ >= touchdown_speed_ && touchdown_contact_speed_ <= .40))
+      throw std::invalid_argument("Require 0.05 <= touchdown_speed_mps <= 0.30 and speed <= touchdown_contact_mps <= 0.40");
 
     pnh_.param("max_carrot_dist", max_carrot_dist_, 0.6);
     pnh_.param("threshold_distance", threshold_distance_, 0.2);
@@ -206,6 +218,8 @@ class UavBaseController {
     yaw_threshold_ = degToRad(std::max(1.0, yaw_threshold_deg));
     max_vel_cmd_xy_ = std::max(0.05, max_vel_cmd_xy_);
     max_vel_cmd_z_ = std::max(0.05, max_vel_cmd_z_);
+    touchdown_speed_ = std::min(touchdown_speed_, max_vel_cmd_z_);
+    touchdown_contact_speed_ = std::min(touchdown_contact_speed_, max_vel_cmd_z_);
     vel_cmd_timeout_ = std::max(0.1, vel_cmd_timeout_);
     max_carrot_dist_ = std::max(0.1, max_carrot_dist_);
     threshold_distance_ = std::max(0.05, threshold_distance_);
@@ -250,7 +264,7 @@ class UavBaseController {
 
   bool active() const {
     return fsm_ == State::PAUSED || fsm_ == State::HOVER || fsm_ == State::POSE_CTRL ||
-           fsm_ == State::VEL_CTRL || fsm_ == State::POSE_REF;
+           fsm_ == State::VEL_CTRL || fsm_ == State::POSE_REF || fsm_ == State::TOUCHDOWN;
   }
   bool waiting() const {
     return fsm_ == State::WAIT_FCU || fsm_ == State::PRE_OFFBOARD || fsm_ == State::WAIT_OFFBOARD;
@@ -285,7 +299,8 @@ class UavBaseController {
     return geofence_.contains(p.x, p.y, p.z);
   }
   bool canCommand() const {
-    return !degraded_ && fsm_ != State::PAUSED && active() && ownsControl() && localizationTime() > 0 && withinFence();
+    return !degraded_ && fsm_ != State::PAUSED && fsm_ != State::TOUCHDOWN && active() &&
+           ownsControl() && localizationTime() > 0 && withinFence();
   }
   void lockCurrentAsHover() {
     if (isMavrosPoseFresh()) {
@@ -337,6 +352,10 @@ class UavBaseController {
       return;
     }
     cur_pose_ = *msg;
+    if (fsm_ == State::TOUCHDOWN && !nearRest()) {
+      touchdown_gate_.withdraw();
+      worker_.permit(Task::NONE);
+    }
   }
   // Match acquisition stamps in either callback order. Each stream is monotonic.
   void pairOdometry(const nav_msgs::Odometry& msg, bool source) {
@@ -392,6 +411,14 @@ class UavBaseController {
     if (!isTwistFinite(msg->twist) || !speed_.accept(msg->header.stamp, pose_timeout_, skew_)) return;
     const auto& v = msg->twist.linear;
     actual_speed_ = std::hypot(std::hypot(v.x, v.y), v.z);
+    if (fsm_ == State::TOUCHDOWN) {
+      // Observe every new velocity sample. A brief bounce must not disappear
+      // inside a batch of callbacks between two controller ticks.
+      touchdown_gate_.motion((speed_.stamp-touchdown_start_).toSec(),
+                             cur_pose_.pose.position.z-touchdown_z_, touchdownErrorXY(),
+                             actual_speed_, v.z, levelForTouchdown());
+      if (!touchdown_gate_.canDisarm()) worker_.permit(Task::NONE);
+    }
   }
   void heartbeatCb(const ros::MessageEvent<const std_msgs::Time>& event) {
     if (fsm_ == State::POSE_CTRL && event.getPublisherName() == owner_ &&
@@ -510,6 +537,120 @@ class UavBaseController {
     transition(State::POSE_REF);
   }
 
+  static constexpr double extendedTTL() { return 1.3; }
+  using Extended = mavros_msgs::ExtendedState;
+
+  void extendedCb(const Extended::ConstPtr& msg) {
+    if (!extended_.accept(msg->header.stamp, extendedTTL(), skew_)) return;
+    landed_state_ = msg->landed_state;
+    if (fsm_ != State::TOUCHDOWN) return;
+    const bool ground = landed_state_ == Extended::LANDED_STATE_ON_GROUND;
+    if (!ground) worker_.permit(Task::NONE);
+    touchdown_gate_.observe((msg->header.stamp - touchdown_start_).toSec(), ground);
+  }
+
+  double touchdownErrorXY() const {
+    const auto& p = cur_pose_.pose.position;
+    return std::hypot(p.x - goal_x_, p.y - goal_y_);
+  }
+
+  bool touchdownFresh() const {
+    return touchdown_ref_.remaining(referenceTTL()) > 0 && extended_.remaining(extendedTTL()) > 0 &&
+           speed_.remaining(referenceTTL()) > 0 && pose_.remaining(referenceTTL()) > 0 &&
+           !degraded_ && localizationTime() > 0 && withinFence();
+  }
+
+  bool levelForTouchdown() const {
+    const auto& q = cur_pose_.pose.orientation;
+    const double norm = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w;
+    return norm > .94 && norm < 1.07 && 2.*(q.x*q.x + q.y*q.y) <= (1.-std::cos(degToRad(15.)))*norm;
+  }
+
+  bool nearRest() const {
+    return levelForTouchdown() && touchdownErrorXY() <= .15 &&
+           std::abs(cur_pose_.pose.position.z-touchdown_z_) <= .12;
+  }
+
+  // The same owner must continuously confirm one immutable map landing point.
+  // Its Z is the expected *resting airframe* Z, not the elevation of the pad.
+  void touchdownCb(const PoseEvent& event) {
+    const auto& msg = *event.getMessage();
+    const auto& p = msg.pose.position;
+    const auto& q = msg.pose.orientation;
+    const bool entering = fsm_ == State::POSE_REF;
+    const double height = cur_pose_.pose.position.z - p.z;
+    if ((!entering && fsm_ != State::TOUCHDOWN) || event.getPublisherName() != owner_ ||
+        !ownsControl() || !geofence_.enable || degraded_ || localizationTime() <= 0 || !withinFence() ||
+        ref_yaw_ || msg.header.frame_id != "map" || !freshCommand(msg.header.stamp, referenceTTL()) ||
+        !isPoseFinite(msg.pose) || q.x != 0 || q.y != 0 || q.z != 0 || q.w != 0 ||
+        !geofence_.contains(p.x, p.y, p.z) || std::hypot(p.x-goal_x_, p.y-goal_y_) > 1e-5 ||
+        (entering ? (ref_.remaining(referenceTTL()) <= 0 || extended_.remaining(extendedTTL()) <= 0 ||
+                     landed_state_ != Extended::LANDED_STATE_IN_AIR || speed_.remaining(referenceTTL()) <= 0 ||
+                     pose_.remaining(referenceTTL()) <= 0 || !levelForTouchdown() || actual_speed_ > .20 ||
+                     touchdownErrorXY() > .15 || std::abs(cur_pose_.pose.position.z-goal_z_) > .10 ||
+                     height <= .02 || height > .70)
+                  : (touchdown_ref_.remaining(referenceTTL()) <= 0 || std::abs(p.z-touchdown_z_) > 1e-5)) ||
+        !touchdown_ref_.accept(msg.header.stamp, referenceTTL(), skew_)) {
+      ROS_WARN_THROTTLE(1, "[uav_ctrl] Rejected touchdown: owner=%s caller=%s state=%s h=%.3f xy=%.3f "
+                        "speed=%.3f landed_state=%u, check frame and stream freshness",
+                        owner_.c_str(), event.getPublisherName().c_str(), stateName(fsm_), height,
+                        touchdownErrorXY(), actual_speed_, unsigned(landed_state_));
+      return;
+    }
+    last_cmd_stamp_ = msg.header.stamp;
+    if (!entering) return;
+    touchdown_z_ = p.z;
+    touchdown_start_ = ros::Time::now();
+    touchdown_wall_ = ros::SteadyTime::now();
+    touchdown_gate_.reset();
+    touchdown_vz_ = 0.;
+    disarm_requested_ = false;
+    transition(State::TOUCHDOWN);
+    ROS_INFO("[uav_ctrl] OFFBOARD descent XY=(%.3f, %.3f) rest Z=%.3f speed %.2f m/s",
+             goal_x_, goal_y_, touchdown_z_, touchdown_speed_);
+  }
+
+  void stepTouchdown(double dt) {
+    const double elapsed = (ros::Time::now() - touchdown_start_).toSec();
+    const double height = cur_pose_.pose.position.z - touchdown_z_;
+    const double xy = touchdownErrorXY();
+    if (!touchdownFresh() || !levelForTouchdown() || xy > .18 || height < -.12 ||
+        height > .80 || elapsed > 18. || (ros::SteadyTime::now()-touchdown_wall_).toSec() > 25. ||
+        (landed_state_ != Extended::LANDED_STATE_IN_AIR &&
+         landed_state_ != Extended::LANDED_STATE_LANDING &&
+         landed_state_ != Extended::LANDED_STATE_ON_GROUND)) {
+      ROS_ERROR("[uav_ctrl] OFFBOARD descent stopped, pilot check required: h=%.3f xy=%.3f speed=%.3f "
+                "landed_state=%u time=%.2f lease=%.3f", height, xy, actual_speed_, unsigned(landed_state_),
+                elapsed, touchdown_ref_.remaining(referenceTTL()));
+      hover();
+      transition(State::PAUSED);
+      hold();
+      return;
+    }
+    // PX4 checks for demanded descent even when the landing gear has stopped moving.
+    // Only increase that demand after a sustained near-ground stop. Never infer landing from it.
+    const bool stopped = elapsed >= .6 && touchdown_gate_.stoppedVertically();
+    const double speed = stopped ? touchdown_contact_speed_ : touchdown_speed_;
+    touchdown_vz_ = clampVal(speed, touchdown_vz_ - .6*dt, touchdown_vz_ + .6*dt);
+    publishPosVelYaw(goal_x_, goal_y_, 0., 0., 0., -touchdown_vz_, 0., false, true);
+
+    const bool allow = touchdown_gate_.canDisarm() && landed_state_ == Extended::LANDED_STATE_ON_GROUND &&
+                       speed_.stamp > touchdown_start_ && pose_.stamp > touchdown_start_;
+    if (!allow) {
+      worker_.permit(Task::NONE);
+    } else {
+      worker_.permit(Task::DISARM, std::min({.12, state_.remaining(state_timeout_),
+          extended_.remaining(extendedTTL()), touchdown_ref_.remaining(referenceTTL()),
+          pose_.remaining(referenceTTL()), speed_.remaining(referenceTTL()), localizationTime()}));
+      if (!disarm_requested_ && worker_.request(Task::DISARM)) {
+        disarm_requested_ = true;
+        ROS_INFO("[uav_ctrl] Ground confirmed. Requesting normal disarm once, h=%.3f speed=%.3f", height, actual_speed_);
+      }
+    }
+    ROS_INFO_THROTTLE(1., "[uav_ctrl] TOUCHDOWN h=%.3f xy=%.3f vz_cmd=%.3f speed=%.3f landed_state=%u",
+                      height, xy, -touchdown_vz_, actual_speed_, unsigned(landed_state_));
+  }
+
   void cmdVelCb(const VelEvent& event) {
     auto msg = event.getMessage();
     if (!canCommand() || fsm_ == State::POSE_CTRL || fsm_ == State::POSE_REF ||
@@ -541,7 +682,8 @@ class UavBaseController {
   }
   bool onLandSrv(ros::ServiceEvent<std_srvs::Trigger::Request, std_srvs::Trigger::Response>& event) {
     auto& res = event.getResponse();
-    if ((!owner_.empty() && event.getCallerName() != owner_) || fsm_ == State::PAUSED || !connected() ||
+    if (fsm_ == State::TOUCHDOWN || (!owner_.empty() && event.getCallerName() != owner_) ||
+        fsm_ == State::PAUSED || !connected() ||
         !fcu_state_.armed || (!ownsControl() && !(landing() && fcu_state_.mode == "AUTO.LAND")) ||
         (!active() && !landing())) {
       res.success = false;
@@ -575,7 +717,7 @@ class UavBaseController {
   }
 
   void publishPosVelYaw(double x, double y, double z, double vx, double vy, double vz, double yaw_rad,
-                        bool use_yaw = true) {
+                        bool use_yaw = true, bool vertical_velocity_only = false) {
     mavros_msgs::PositionTarget msg;
     msg.header.stamp = ros::Time::now();
     msg.header.frame_id = "map";
@@ -584,6 +726,7 @@ class UavBaseController {
                     mavros_msgs::PositionTarget::IGNORE_AFZ |
                     (use_yaw ? mavros_msgs::PositionTarget::IGNORE_YAW_RATE
                              : mavros_msgs::PositionTarget::IGNORE_YAW);
+    if (vertical_velocity_only) msg.type_mask |= mavros_msgs::PositionTarget::IGNORE_PZ;
     msg.position.x = x;
     msg.position.y = y;
     msg.position.z = z;
@@ -639,7 +782,10 @@ class UavBaseController {
       ROS_ERROR("[uav_ctrl] FCU state missing. Revoking session.");
       finish(State::LINK_LOST);
     } else if (!fcu_state_.armed) {
-      finish(landing() && seen_auto_land_ ? State::LANDED : State::DISARMED);
+      const bool touchdown = fsm_ == State::TOUCHDOWN && touchdownFresh() &&
+                             touchdown_gate_.observedLanding() && landed_state_ == Extended::LANDED_STATE_ON_GROUND &&
+                             nearRest() && actual_speed_ <= .10;
+      finish((landing() && seen_auto_land_) || touchdown ? State::LANDED : State::DISARMED);
     } else if (landing() && fcu_state_.mode == "AUTO.LAND") {
       seen_auto_land_ = true;
       worker_.permit(Task::NONE);
@@ -787,6 +933,8 @@ class UavBaseController {
     }
     if (landing()) {
       stepLanding();
+    } else if (fsm_ == State::TOUCHDOWN) {
+      stepTouchdown(dt);
     } else if (fsm_ == State::POSE_CTRL) {
       stepPosition(dt);
     } else if (fsm_ == State::POSE_REF) {
@@ -807,7 +955,7 @@ class UavBaseController {
   ros::Publisher setpoint_pub_;
   ros::ServiceClient param_srv_;
 
-  ros::Subscriber cmd_pose_sub_, ref_sub_;
+  ros::Subscriber cmd_pose_sub_, ref_sub_, touchdown_sub_, extended_sub_;
   ros::Subscriber cmd_vel_sub_;
   ros::ServiceServer land_srv_server_;
   ros::ServiceServer hover_srv_server_, resume_srv_server_;
@@ -858,6 +1006,13 @@ class UavBaseController {
   double max_variance_ = 0.1;
   ros::Publisher bridge_delay_pub_;
   Sample state_, pose_, odom_, forwarded_, speed_, vel_cmd_, ref_;
+  Sample extended_, touchdown_ref_;
+  uav_ctrl::TouchdownGate touchdown_gate_;
+  ros::Time touchdown_start_;
+  ros::SteadyTime touchdown_wall_;
+  uint8_t landed_state_ = Extended::LANDED_STATE_UNDEFINED;
+  double touchdown_speed_ = .14, touchdown_contact_speed_ = .30, touchdown_vz_ = 0., touchdown_z_ = 0.;
+  bool disarm_requested_ = false;
   bool ref_yaw_ = true;
   mavros_msgs::State fcu_state_;
   geometry_msgs::PoseStamped cur_pose_;

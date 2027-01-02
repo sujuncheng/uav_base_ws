@@ -4,8 +4,70 @@
 #include <gtest/gtest.h>
 
 #include "uav_ctrl/uav_ctrl_math.hpp"
+#include "../src/touchdown.hpp"
 
 using namespace uav_ctrl::math;
+
+TEST(TouchdownGateTest, OnlyDistinctPostEntryGroundMessagesAuthorizeDisarm) {
+  uav_ctrl::TouchdownGate gate;
+  gate.observe(-.02, true);
+  gate.motion(.10, .03, .01, .02, -.01, true);
+  gate.motion(.45, .03, .01, .02, -.01, true);
+  EXPECT_TRUE(gate.stoppedVertically());
+  EXPECT_FALSE(gate.canDisarm());  // Motion alone never proves ground contact.
+  gate.observe(.5, true);
+  gate.observe(.5, true);
+  gate.observe(.4, true);
+  gate.motion(.7, .03, .01, .02, -.01, true);
+  EXPECT_TRUE(gate.observedLanding());
+  EXPECT_FALSE(gate.canDisarm());
+  gate.observe(.75, true);
+  EXPECT_TRUE(gate.canDisarm());
+  gate.observe(.76, false);
+  EXPECT_FALSE(gate.observedLanding());
+  gate.observe(.8, true);
+  EXPECT_FALSE(gate.canDisarm());
+  gate.reset();
+  EXPECT_FALSE(gate.stoppedVertically());
+  EXPECT_FALSE(gate.canDisarm());
+}
+
+TEST(TouchdownGateTest, RejectMotionHeightTiltAndNonFinite) {
+  uav_ctrl::TouchdownGate gate;
+  auto check = [&](double height, double xy, double speed, bool level) {
+    gate.reset();
+    gate.motion(.1, 0., 0., .02, 0., true);
+    gate.observe(.2, true);
+    gate.observe(.4, true);
+    gate.motion(.5, 0., 0., .02, 0., true);
+    ASSERT_TRUE(gate.canDisarm());
+    gate.motion(.55, height, xy, speed, 0., level);
+    EXPECT_FALSE(gate.canDisarm());
+    gate.motion(.6, 0., 0., 0., 0., true);
+    gate.motion(.95, 0., 0., 0., 0., true);
+    EXPECT_FALSE(gate.canDisarm());  // Must acquire fresh ground evidence.
+  };
+  check(.14, 0., 0., true);
+  check(-.14, 0., 0., true);
+  check(0., .16, 0., true);
+  check(0., 0., .2, true);
+  check(0., 0., 0., false);
+  check(0., 0., std::numeric_limits<double>::quiet_NaN(), true);
+}
+
+TEST(TouchdownGateTest, DoNotRaiseDescentDemandWhileStillDescending) {
+  uav_ctrl::TouchdownGate gate;
+  gate.motion(.1, .08, 0., .07, -.07, true);
+  gate.motion(.5, .05, 0., .07, -.07, true);
+  EXPECT_FALSE(gate.stoppedVertically());
+  gate.motion(.6, .03, 0., .01, -.01, true);
+  gate.motion(.6, .03, 0., .01, -.01, true);
+  EXPECT_FALSE(gate.stoppedVertically());
+  gate.motion(.95, .03, 0., .01, -.01, true);
+  EXPECT_TRUE(gate.stoppedVertically());
+  gate.motion(1., .03, 0., .06, .06, true);
+  EXPECT_FALSE(gate.stoppedVertically());
+}
 
 TEST(UavCtrlMathTest, WrapAngleHandlesBoundariesAndNonFinite) {
   EXPECT_NEAR(wrapAngle(0.0), 0.0, 1e-9);

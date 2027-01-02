@@ -9,7 +9,7 @@ from time import monotonic, sleep
 
 import rospy
 from geometry_msgs.msg import PoseStamped, TwistStamped
-from mavros_msgs.msg import PositionTarget, State
+from mavros_msgs.msg import ExtendedState, PositionTarget, State
 from mavros_msgs.srv import CommandBool, CommandBoolResponse, CommandTOL, CommandTOLResponse, SetMode, SetModeResponse
 from rosgraph_msgs.msg import Clock
 from nav_msgs.msg import Odometry
@@ -78,6 +78,22 @@ def emit(_):
     pose.header.frame_id = "map"
     pose.pose.orientation.w = 1
     pose.pose.position.x = 0.4
+    if terminal_case:
+        pose.pose.position.z = altitude
+        ext = ExtendedState(landed_state=landed)
+        ext.header.stamp = now
+        ext_pub.publish(ext)
+        if stream:
+            goal = PoseStamped()
+            goal.header.stamp, goal.header.frame_id = now, "map"
+            goal.pose.position.x = .4
+            if stream == "ref":
+                ref_pub.publish(goal)
+            else:
+                goal.pose.position.z = -.22
+                if stream == "moved":
+                    goal.pose.position.x += .02
+                touchdown_pub.publish(goal)
     pose_pub.publish(pose)
     if odom_on and not platform_case:
         odom = Odometry(child_frame_id="body")
@@ -121,6 +137,7 @@ def send_feedback(_):
 if [name for _, name in socket.if_nameindex()] != ["lo"] or os.environ["ROS_MASTER_URI"] != "http://127.0.0.1:11311":
     raise RuntimeError("Requires isolated loopback. Use tests/run_ros_tests.sh")
 case = sys.argv[1]
+terminal_case = case.startswith("touchdown_")
 rospy.init_node("regression")
 platform_case = case in ("platform", "platform_idle")
 mode = "POSCTL" if case in ("authority", "platform_idle") else "OFFBOARD"
@@ -150,6 +167,18 @@ subscriptions = [sub("/uav_ctrl/state", String, phase_cb),
                  sub("/uav_ctrl/cmd_pose", PoseStamped, goals.append)]
 services = [rospy.Service("/mavros/cmd/land", CommandTOL, land_cb),
             rospy.Service("/mavros/set_mode", SetMode, mode_cb)]
+if terminal_case:
+    altitude, landed, stream = 0., ExtendedState.LANDED_STATE_IN_AIR, None
+    ref_pub = pub("/uav_ctrl/cmd_pose_ref", PoseStamped)
+    touchdown_pub = pub("/uav_ctrl/cmd_touchdown", PoseStamped)
+    ext_pub = pub("/mavros/extended_state", ExtendedState)
+
+    def lock_cb(req):
+        arm_calls.append(req.value)
+        return CommandBoolResponse(success=case != "touchdown_reject", result=0)
+
+    services.append(rospy.Service("/mavros/cmd/arming", CommandBool, lock_cb))
+
 if case == "sim_session":
     def arm_cb(req):
         arm_calls.append(req.value)
@@ -290,7 +319,67 @@ elif real_bridge:
         assert not readiness[-1]  # Recovery cannot reinstate the old control session.
 else:
     ctrl = run("roslaunch", "uav_ctrl", "ctrl.launch", "if_physical:=true")
-    if case == "freshness":
+    if terminal_case:
+        wait_for(lambda: phase == "HOVER" and touchdown_pub.get_num_connections())
+        stream = "touchdown"  # No previous POSE_REF owner.
+        sleep(.18)
+        assert phase == "HOVER" and not arm_calls
+        stream = "ref"
+        wait_for(lambda: phase == "POSE_REF")
+        stream = "touchdown"
+        wait_for(lambda: phase == "TOUCHDOWN" and points[-1].velocity.z < -.1)
+        assert not trigger("land")  # No overlapping normal AUTO.LAND request.
+        assert points[-1].type_mask & PositionTarget.IGNORE_PZ
+        assert points[-1].type_mask & PositionTarget.IGNORE_YAW
+        assert points[-1].yaw_rate == 0. and points[-1].position.x == .4
+        landed = ExtendedState.LANDED_STATE_ON_GROUND
+        sleep(.55)  # Spurious ground while still 22 cm above the landing site.
+        assert not arm_calls and phase == "TOUCHDOWN"
+        landed = ExtendedState.LANDED_STATE_IN_AIR
+        sleep(.12)
+        altitude = -.22
+        wait_for(lambda: points[-1].velocity.z < -.275)
+        assert not arm_calls  # Stationary at expected map Z without a detector report.
+        if case == "touchdown_early_lock":
+            armed = False  # Disarmed in flight is not an authorized landing.
+            wait_for(lambda: phase == "DISARMED")
+            landed = ExtendedState.LANDED_STATE_ON_GROUND
+            sleep(.25)
+            assert not arm_calls and phase == "DISARMED"
+        elif case == "touchdown_native":
+            # FCU auto-disarms immediately after its first landed report.
+            landed = ExtendedState.LANDED_STATE_ON_GROUND
+            sleep(.065)
+            armed = False
+            wait_for(lambda: phase == "LANDED")
+            assert not arm_calls
+        elif case == "touchdown_loss":
+            stream = "moved"  # A different XY must not renew the original descent.
+            wait_for(lambda: phase == "PAUSED")
+            stream = "touchdown"
+            landed = ExtendedState.LANDED_STATE_ON_GROUND
+            sleep(.45)
+            assert not arm_calls and phase == "PAUSED" and points[-1].velocity.z == 0.
+        elif case == "touchdown_takeover":
+            mode = "POSCTL"
+            wait_for(lambda: phase == "RELEASED")
+            mode, landed = "OFFBOARD", ExtendedState.LANDED_STATE_ON_GROUND
+            sleep(.4)
+            assert not arm_calls and phase == "RELEASED"
+        else:
+            landed = ExtendedState.LANDED_STATE_ON_GROUND
+            wait_for(lambda: arm_calls)
+            sleep(.55)  # Neither an ACK nor a rejection is evidence that the FCU disarmed.
+            assert arm_calls == [False] and phase == "TOUCHDOWN" and not readiness[-1]
+            if case == "touchdown_reject":
+                mode = "POSCTL"
+                wait_for(lambda: phase == "RELEASED")
+            else:
+                armed = False
+                wait_for(lambda: phase == "LANDED")
+            assert arm_calls == [False]
+        assert not requested and not modes
+    elif case == "freshness":
         wait_for(lambda: phase == "WAIT_FCU")
         sleep(1.4)
         assert phase == "WAIT_FCU" and not points

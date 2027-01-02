@@ -22,6 +22,11 @@ max_vel_cmd_xy: 0.8        # 水平最大速度指令限幅 (m/s)
 max_vel_cmd_z: 0.4         # 垂直最大速度指令限幅 (m/s)
 vel_cmd_timeout: 0.5       # 超过该时间未收到新的 cmd_vel 自动刹停并切回悬停 (s)
 
+# 仅用于 cmd_touchdown。前者是末段缓降速度，后者供接近预计落地高度且低速稳定时使用。
+# 两项均受 max_vel_cmd_z 限制。触地判定依赖飞控的 extended_state，程序不修改飞控参数。
+touchdown_speed_mps: 0.14
+touchdown_contact_mps: 0.30
+
 # 虚拟目标点 (Carrot) 领先真机最大距离 (m)，在 [0.5*max, max] 内速度前馈平滑衰减至 0
 max_carrot_dist: 0.6
 
